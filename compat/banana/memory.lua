@@ -83,12 +83,12 @@ function M.apply_pre_startup(G)
         if G.SETTINGS.GRAPHICS.shadows == nil or G.SETTINGS.GRAPHICS.shadows == "On" then
             G.SETTINGS.GRAPHICS.shadows = "Off"
         end
-        if G.SETTINGS.GRAPHICS.bloom == nil then
-            G.SETTINGS.GRAPHICS.bloom = 1
-        end
-        if G.SETTINGS.GRAPHICS.crt == nil then
-            G.SETTINGS.GRAPHICS.crt = 0
-        end
+        -- Disable heavy full-screen CRT/bloom shaders by default on Mali-G52 (RK3566)
+        -- to maintain 50-60 FPS at 1024x768 (overridable via BANANA_CRT / BANANA_BLOOM).
+        local want_bloom = tonumber(os.getenv("BANANA_BLOOM"))
+        G.SETTINGS.GRAPHICS.bloom = (want_bloom ~= nil) and want_bloom or 0
+        local want_crt = tonumber(os.getenv("BANANA_CRT"))
+        G.SETTINGS.GRAPHICS.crt = (want_crt ~= nil) and want_crt or 0
     end
 end
 

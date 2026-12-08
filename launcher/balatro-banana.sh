@@ -92,6 +92,12 @@ if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
     fi
 fi
 
+# Optional ephemeral diagnostic overrides (tmpfs only; never persisted on exFAT)
+if [ -r /tmp/balatro-diag.env ]; then
+    # shellcheck disable=SC1091
+    . /tmp/balatro-diag.env
+fi
+
 # Safe compatibility defaults (rumble OFF by default until kernel joypad driver fix)
 export BANANA_RUMBLE="${BANANA_RUMBLE:-off}"
 export BANANA_FORCE_1X="${BANANA_FORCE_1X:-1}"

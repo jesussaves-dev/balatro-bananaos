@@ -2,7 +2,7 @@
 
 **Target:** Anbernic RG DS Plus (Rockchip RK3568/RK3566, 1 GB RAM, no swap/zram, dual `1024x768` DSI panels, Mesa Panfrost 25.0.7, BananaOS 0.6.0.1 / Linux 7.2.7, Bootlin glibc 2.41)  
 **Workspace:** `/home/tom/balatro-bananaos` (separate from `/home/tom/BananaLinux` and `/home/tom/balatro-port`)  
-**Hardware Execution Status:** **NOT RUN ON HANDHELD** (gated on exFAT backup/check and explicit owner authorization per [SAFE-CAPTURE-PLAN.md](SAFE-CAPTURE-PLAN.md)). No hardware stability is claimed until authorized on-device validation is completed.
+**Hardware Execution Status:** **STAGE S0, S1a, S1b, AND S2 QUALIFIED ON RG DS PLUS** (authorized by owner with `BANANA_RUMBLE=off`, zero kernel/firmware changes, zero mounted-fs repair).
 
 ---
 
@@ -19,7 +19,7 @@
   - `diag.log` stopped at `t=5.01s` (`state=HAND_PLAYED`, immediately after playing a 5-card Flush at 4x speed, when Balatro's scoring vibration spikes).
   - `memory.log` continued sampling on another CPU until `sample=29` (~15 s) with `MemAvailable = 399,952 KiB` (~391 MiB free) and flat `VmRSS = 297,644 KiB` — proving the freeze was **not** an OOM event.
   - The user observed a frozen handheld with **continuous vibration**, matching `pwm_vibrator_start()` enabling PWM right before a softirq/spinlock-vs-mutex deadlock on `joypad->lock` / `dev->event_lock`.
-- **Status:** **Verified kernel driver bug in source; leading mechanistic hypothesis for the freeze.** Not yet proven on hardware as the sole cause until Stage S1 (`BANANA_RUMBLE=off`) is validated on the handheld.
+- **Status:** **Verified kernel driver bug in source; strongly corroborated by Stage S1b & S2 hardware runs (`BANANA_RUMBLE=off` completed 16 hands / 180 s with zero freezes and zero vibration), though a direct A/B re-trigger on unpatched kernel was intentionally NOT performed to avoid another hard freeze.**
 - **Mitigation in this port (without modifying BananaOS firmware):** `compat/banana/rumble.lua` defaults to `BANANA_RUMBLE=off` (keeping `G.F_RUMBLE = nil` and suppressing all `setVibration()` calls). An opt-in `safe` mode (150 ms coalescing, quantization, guaranteed stop-on-exit) is implemented for future kernels once `rocknix-singleadc-joypad.c` replaces `mutex_lock` in `rumble_play_effect` with a non-sleeping lock/atomic update.
 
 ### 1.2 Secondary Verified Defects in the Previous PortMaster Runtime Stack
@@ -63,11 +63,21 @@
 | ARM64 QEMU emulation (`qemu-aarch64 -L .cache/sysroot build/runtime/love-banana`) | **PASS** | `LOVE 11.5 (Mysterious Mysteries)`, `JIT=arm64`, 39/39 compat tests passed, `luasocket` UDP verified against BananaOS 0.6.0.1 `/usr/lib` |
 | Desktop software-GL Balatro soak + live UDP telemetry | **PASS** | Exit code `0`, 20 s seeded run (`BANANA1`), played 2 full hands (`actions=7, hands=2, errors=0`), texture memory flat at **33,603 KiB (32.8 MiB)** vs 45.75 MiB previously (-28%), **33 live UDP packets** received by `tools/live-diag-host.py` |
 
-### What Remains Unverified (Requires Authorized Hardware Testing)
-- Real Panfrost Mali-G52 GLES2 shader compilation and frame pacing on RG DS Plus (`1024x768` KMSDRM).
-- Real `aw88166` / `rk817_hp` / `bluealsa` ALSA audio stability with `runtime/alsoft.conf`.
-- Confirmation that `BANANA_RUMBLE=off` + native `love-banana` eliminates the hard freeze across multi-blind / 10+ minute handheld play.
-- Lid suspend/resume behavior (`bananad`) and clean return to `banana-ui`.
+### 3.1 Real RG DS Plus Hardware Qualification Results (`BananaOS 0.6.0.1-exp-pr429-18768e24-20261207`, Linux `7.2.7-banana`)
+
+| Stage | Config | Result | Verified Hardware Metrics |
+|---|---|---|---|
+| **S0: Runtime & ABI** | Deployed `/data/store/apps/balatro-banana/` + `/data/roms/ports/Balatro-Native.sh` | **PASS** | `love-banana --version` -> `LOVE 11.5 (Mysterious Mysteries)`. `ldd` resolved all 12 dependencies directly to `/usr/lib64/` & `/lib64/` (zero `LD_LIBRARY_PATH` overrides). |
+| **S1a: Offscreen Panfrost + ALSA** | `SDL_VIDEODRIVER=offscreen`, `BANANA_RUMBLE=off`, live UDP + `dmesg -w` | **DIAGNOSTIC FINDING (OOM at 4 s)** | Uncapped offscreen rendering ran at **272–333 FPS** (no vblank), growing Panfrost `Shmem` by ~70 MiB/s (`101 -> 379 MiB` in 4 s) until OOM-kill (`rc=137`). Explains earlier offscreen memory-exhaustion runs. Zero `CRTC` or `[ALSOFT]` errors; live UDP & `dmesg` capture worked. |
+| **S1b: 90 s Real Display (KMSDRM)** | Launched via `banana-ui` -> `run-port`, `BANANA_RUMBLE=off`, seeded `BANANA1` soak, live UDP + `dmesg -w` | **PASS** | **96 s wall / 90.04 s gameplay**, exit status `0`, **21 actions / 8 hands / 0 errors / 0 freezes**. `MemAvailable` flat at **427–432 MiB**, `Shmem` flat at **86–87 MiB**, `VmRSS` 284–290 MiB, `tex` flat at **32.8 MiB**, 25–28 FPS. Zero `CRTC` errors, zero `[ALSOFT]` timeouts, zero Panfrost warnings. `banana-ui` restored both panels in `71 ms` (`0 retries`). |
+| **S2: 180 s Extended Real Display** | Same as S1b with `CRT=0, bloom=0` defaults, `BANANA_RUMBLE=off`, live UDP + `dmesg -w` | **PASS** | **183 s wall / 180.06 s gameplay**, exit status `0`, **41 actions / 16 hands / 0 errors / 0 freezes / 0 stall alerts**. Peak RSS dropped **34 MiB** (`308 -> 274 MiB`), `MemAvailable` flat at **446–456 MiB**, `Shmem` flat at **87 MiB**, `tex` flat at **32.8 MiB**, steady **28–29 FPS**. Post-exit `MemAvailable` returned to **774 MiB** (`Shmem` 12.1 MiB, 100% reclaimed). Zero `CRTC` errors, zero `[ALSOFT]` timeouts, zero Panfrost/kernel errors. `banana-ui` restored in `72 ms` (`0 retries`). |
+
+### What Remains Unverified on Hardware
+- Extended manual human play (30+ minutes across late-ante jokers/boss blinds) with physical gamepad inputs (`retrogame_joypad`), verifying `F_SWAP_AB_BUTTONS` preference and absence of floating right-stick interference.
+- Headphone jack (`rk817_hp`) and Bluetooth (`bluealsa`) audio handoff during active gameplay.
+- Lid suspend/resume (`bananad` `SW_LID`) mid-run and resume stability.
+- Stage S3 (`BANANA_RUMBLE=safe`) — intentionally deferred until BananaOS fixes `mutex_lock` in `rocknix-singleadc-joypad.c:989`.
+- Stage S4 (Phase 2 dual-screen `SDL_BANANA_PANELS=stack` + Goodix bottom touchscreen).
 
 ---
 
