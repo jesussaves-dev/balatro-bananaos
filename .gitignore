@@ -1,0 +1,26 @@
+# Local caches, extracted BananaOS rootfs, build trees, and test outputs
+.cache/
+build/
+dist/
+out/
+tmp/
+*.log
+*.csv
+
+# Proprietary Balatro game files and generated archives — NEVER commit
+*.exe
+*.love
+*.jkr
+Balatro.exe
+balatro.love
+saves/
+game/
+proprietary/
+
+# Downloaded or compiled third-party binaries/tarballs (reproducible via scripts)
+*.tar
+*.tar.gz
+*.tar.xz
+*.zip
+*.AppImage
+*.squashfs

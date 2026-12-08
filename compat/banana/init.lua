@@ -1,0 +1,144 @@
+-- BananaOS Native Balatro Compatibility Layer
+-- Independent implementation (zero PortMaster code).
+-- Loaded via two one-line hooks injected at package time:
+--   conf.lua: require("banana.init").on_conf(t)
+--   main.lua: require("banana.init").on_main()
+
+local rumble  = require("banana.rumble")
+local memory  = require("banana.memory")
+local display = require("banana.display")
+local input   = require("banana.input")
+local diag    = require("banana.diag")
+
+local M = {
+    VERSION = "0.1.0",
+    rumble = rumble,
+    memory = memory,
+    display = display,
+    input = input,
+    diag = diag,
+}
+
+local function env_bool(name, default)
+    local v = os.getenv(name)
+    if v == nil or v == "" then return default end
+    v = v:lower()
+    if v == "1" or v == "true" or v == "yes" or v == "on" then return true end
+    if v == "0" or v == "false" or v == "no" or v == "off" then return false end
+    return default
+end
+
+local function configure_from_env()
+    local board = os.getenv("BANANA_BOARD") or "rgds-plus"
+    local rumble_mode = os.getenv("BANANA_RUMBLE") or "off"
+    local display_mode = os.getenv("BANANA_DISPLAY_MODE") or "single"
+
+    rumble.configure({
+        mode = rumble_mode,
+        min_interval = tonumber(os.getenv("BANANA_RUMBLE_MIN_INTERVAL")) or 0.15,
+    })
+
+    memory.configure({
+        force_1x = env_bool("BANANA_FORCE_1X", true),
+        disable_mipmaps_1x = env_bool("BANANA_DISABLE_MIPMAPS_1X", true),
+    })
+
+    display.configure({
+        mode = display_mode,
+        panel_w = tonumber(os.getenv("BANANA_PANEL_W")) or 1024,
+        panel_h = tonumber(os.getenv("BANANA_PANEL_H")) or 768,
+        vsync = tonumber(os.getenv("BANANA_VSYNC")) or 1,
+        touch_enabled = env_bool("BANANA_TOUCH", display_mode == "dual"),
+    })
+
+    input.configure({
+        board = board,
+        swap_ab = env_bool("BANANA_SWAP_AB", false),
+        swap_xy = env_bool("BANANA_SWAP_XY", false),
+    })
+end
+
+function M.on_conf(t)
+    configure_from_env()
+    display.apply_conf(t)
+end
+
+function M.on_main()
+    if M._main_installed then return end
+    M._main_installed = true
+
+    configure_from_env()
+    memory.tune_gc()
+    memory.install_image_hook()
+    if _G.Game then
+        memory.hook_game(_G.Game)
+    end
+
+    -- Wrap love.load
+    if love and type(love.load) == "function" then
+        local orig_load = love.load
+        love.load = function(...)
+            if _G.Game then
+                memory.hook_game(_G.Game)
+            end
+            local res = orig_load(...)
+            if _G.G then
+                rumble.apply_game_flags(_G.G)
+                input.apply_game_flags(_G.G)
+                memory.apply_pre_startup(_G.G)
+            end
+            rumble.install_hooks()
+            input.install_hooks()
+            diag.init({
+                enabled = env_bool("BANANA_DIAG", false),
+                mode = os.getenv("BANANA_DIAG_MODE") or "passive",
+                seed = os.getenv("BANANA_DIAG_SEED") or "BANANA1",
+                stake = tonumber(os.getenv("BANANA_DIAG_STAKE")) or 1,
+                quit_after = tonumber(os.getenv("BANANA_DIAG_QUIT_AFTER")) or 0,
+                interval = tonumber(os.getenv("BANANA_DIAG_INTERVAL")) or 1.0,
+                udp_target = os.getenv("BANANA_DIAG_HOST"),
+                log_path = os.getenv("BANANA_DIAG_LOG"),
+                csv_path = os.getenv("BANANA_DIAG_CSV"),
+            })
+            return res
+        end
+    end
+
+    -- Wrap love.update
+    if love and type(love.update) == "function" then
+        local orig_update = love.update
+        love.update = function(dt)
+            -- Clamp large dt spikes (e.g. after lid suspend/resume)
+            if dt and dt > 0.1 then dt = 0.1 end
+            local res = orig_update(dt)
+            memory.on_update(_G.G)
+            diag.on_update(dt)
+            return res
+        end
+    end
+
+    -- Wrap love.quit to guarantee rumble motor is stopped & diagnostics flushed
+    if love then
+        local orig_quit = love.quit
+        love.quit = function(...)
+            rumble.stop_all()
+            diag.on_quit()
+            if type(orig_quit) == "function" then
+                return orig_quit(...)
+            end
+            return false
+        end
+    end
+
+    -- Wrap love.errhand so errors stop rumble immediately and stream to host
+    if love and type(love.errhand) == "function" then
+        local orig_errhand = love.errhand
+        love.errhand = function(msg)
+            rumble.stop_all()
+            diag.on_error(msg)
+            return orig_errhand(msg)
+        end
+    end
+end
+
+return M
