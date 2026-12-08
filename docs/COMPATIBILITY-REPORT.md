@@ -131,3 +131,53 @@ Manual playtesting of `Balatro-Native` on the RG DS Plus identified three usabil
   - Verified exact glyphs in `resources/textures/2x/gamepad_ui.png` row 2 (`B`, `A`, `Y`, `X`).
   - 56/56 unit tests passed on host LuaJIT and ARM64 QEMU, including `G.button_mapping` lockstep and `GAMEPAD_CONSOLE == "Nintendo"` checks.
   - **Pending manual confirmation:** On-screen Nintendo prompts and matching physical A/B/X/Y behavior during human play on the RG DS Plus.
+
+---
+
+## 9. Phase 2 — Native Dual-Screen & Touchscreen Integration (`feat/dual-screen`)
+
+Developed on a separate branch (`feat/dual-screen`) preserving the stable single-screen implementation on `main` (`afedf07`) and retaining `BANANA_DISPLAY_MODE=single` as an instant runtime fallback.
+
+### 9.1 Dual-Screen Architecture (`compat/banana/dual.lua` + `launcher/balatro-banana.sh`)
+- **Display & Scanout:** Uses BananaOS's native zero-copy EGL-on-GBM stacked dual-panel surface (`SDL_VIDEODRIVER=offscreen`, `SDL_BANANA_PANELS=stack`, `SDL_BANANA_TOP=DSI-2`, `1024x1536` total). Confirmed via `SDL_BANANA_TRACE=1`: `[bananapanels] EGL on GBM: 0 (ok)`, `gbm surface 1024x1536`, zero-copy CRTC page-flips on both `DSI-2` (top) and `DSI-1` (bottom).
+- **Backlight Restoration Without Firmware Changes:** `/usr/libexec/banana/run-port` invokes `one_panel_dark top` before starting ports. When `BANANA_DISPLAY_MODE=dual`, `launcher/balatro-banana.sh` reads and clears `/run/banana/panel-off` and writes `0` to `<backlight>/bl_power`, re-enabling the bottom panel cleanly without modifying rootfs or firmware.
+- **Unified Coordinate-Space Layout (`1024x1536` -> `22 x 33.0` tiles at `46.55 px/tile`):**
+  - Overrides `main.lua:325`'s portrait clamp (`if w/h < 1 then h = w/1 end`) and lifts `Controller:get_cursor_collision()`'s Y-bounds cull from `11.5` to `33.0` tiles so all native animations, card physics, particles, D-pad focus, and touchscreen hit-testing work seamlessly across the physical hinge (`y = 16.5` tiles / `768 px`).
+  - **Top Screen (`y = 0..768 px`, tiles `0.0..16.5`) — Inventory & Scoring:**
+    - `G.HUD` + `G.HUD_blind` (Blind requirement, Round Score, Chips × Mult scoring animations, Hands, Discards, Money `$`, Ante, Round, Run Info, Options) centered in the top-left column (`G.ROOM_ATTACH`).
+    - `G.jokers` (`x=4.55, y=0.55`) & `G.consumeables` (`x=14.85, y=0.55`) across the top-right row.
+    - `G.play` (`y=6.2`) centered below Jokers and beside Chips × Mult so played hands fly up across the hinge for scoring.
+    - `G.HUD_tags` on top-screen bottom-right; contextual card descriptions (`h_popup`) clamped strictly above the hinge (`y < 16.25`).
+    - Main Menu: `G.SPLASH_LOGO` + `G.title_top` centered on the top screen.
+  - **Bottom Touchscreen (`y = 768..1536 px`, tiles `16.5..33.0`) — Gameplay & Touch Controls:**
+    - **Contextual Top-Card Control Strip (`y = 774..838 px`):** Zero-allocation interactive bar along the top edge of the bottom touchscreen giving single-touchscreen RG DS Plus users direct touch selection of every top-screen Joker & Consumable plus contextual `[<]` / `[>]` reorder, `[USE]` (validating `can_use_consumeable()` for hand card targeting), `[SELL $X]`, `[X]` deselect, and quick `[RUN INFO]` / `[OPTIONS]` pills.
+    - **Enlarged Playing Hand (`G.hand`):** Widened to `16.2` tiles across the bottom screen with cards scaled to `1.24x` (vs `0.95x` default, `+30.5%` linear / `+70%` area) for readability and comfortable touch selection/drag-reordering, automatically returning to `0.95x` when played to `G.play` or fanned in Tarot/Spectral booster packs. `G.deck` sits beside the hand (`x=17.35`).
+    - **Action & State Interfaces:** `G.buttons` (Play Hand / Sort / Discard), `G.shop`, `G.blind_select`, `G.round_eval`, `G.booster_pack` (with fanned hand above it), `G.MAIN_MENU_UI`, `G.PROFILE_BUTTON`, and all `G.OVERLAY_MENU` modals (Options, Run Info, Collection, Deck View, New Run, Game Over) are anchored to `G.BANANA_BOTTOM_ATTACH` on the bottom touchscreen.
+  - **Touchscreen Input Bridge:** Supports both SDL2 synthesized mouse-from-touch (`love.mousepressed` with `touch=true`) and raw `love.touch.getTouches()` fallback in case `SDL_VIDEODRIVER=offscreen` delivers `SDL_FINGER*` without mouse synthesis, using BananaOS's `BP_MapTouch` bottom-panel mapping (`y ∈ [768, 1536]`).
+
+### 9.2 Static Top-Screen & GPU Rendering Investigation (Verified Hardware A/B Benchmark)
+- **Investigation Findings:** On the top screen, `G.SPLASH_BACK` (swirling vortex), `G.jokers` (sinusoidal float/tilt), `G.HUD_blind` (animated boss chip), and `hand_text_area` (flame shader) animate continuously; freezing the top screen into a static FBO would halt those animations. Profiling Panfrost fill-rate at `1024x1536` (`1.57M px`) showed the dominant bottleneck is **full-screen fragment shaders**: (1) `G.SPLASH_BACK` swirling vortex, and (2) Balatro's unconditional `G.SHADERS['CRT']` post-process blit even when `CRT == 0` and `bloom <= 1`.
+- **Implemented Zero-Allocation Optimizations:**
+  1. `BANANA_HALF_RES_BG=1` (default): Renders the low-frequency `G.SPLASH_BACK` swirl to a reusable `512x768` canvas upscaled with bilinear filtering (`4×` fewer background fragment invocations; 1:1 native sharpness preserved on all cards, text, and UI).
+  2. `BANANA_BYPASS_CRT=1` (default): Zero-allocation `love.graphics.setShader` guard skips `G.SHADERS['CRT']` during the final `G.CANVAS` blit whenever `CRT == 0` and `bloom <= 1`.
+
+### 9.3 Verified Hardware & Automated Test Results (Phase 2)
+
+| Stage / Test | Configuration | Result | Verified Metrics |
+|---|---|---|---|
+| **Automated Suite (5 stages + dual soak)** | `sh -n`, LuaJIT host + ARM64 QEMU (`love-banana`), packager, desktop single & dual (`1024x1536`) soak | **PASS** | **92/92 unit tests** (host + ARM64 QEMU), 0 proprietary files in Git, desktop dual soak exit `0` (`2` hands, `0` errors). |
+| **D2: 25 s Dual Unoptimized (RG DS Plus)** | `1024x1536`, `half_res_bg=0`, `bypass_crt=0`, `BANANA_RUMBLE=off` | **PASS** | Mean **14.9 FPS** (13–15), `MemAvailable` 387–411 MiB, `Shmem` 115–130 MiB, `tex` **51.8 MiB**, `audio_sources` 6–10. |
+| **D1: 25 s Dual Optimized (RG DS Plus)** | `1024x1536`, `half_res_bg=1`, `bypass_crt=1`, `BANANA_RUMBLE=off` | **PASS** | Mean **44.5 FPS** (36–50 — **3.0× speedup**), `MemAvailable` 406–423 MiB, `Shmem` 116–123 MiB, `tex` **43.3 MiB** (`-8.5 MiB`), `audio_sources` 6–11. |
+| **D3: 120 s Extended Dual Soak (RG DS Plus)** | `1024x1536`, optimized, `BANANA_RUMBLE=off`, seeded `BANANA1` | **PASS** | **124 s wall / 120.01 s gameplay**, exit `0`, **29 actions / 11 hands / 3 runs / 0 errors / 0 freezes**. Mean **44.4 FPS** (median 45.0), `MemAvailable` flat **396–414 MiB**, `Shmem` **116–123 MiB**, `VmRSS` **276–283 MiB**, `tex` flat **43.3 MiB**, `audio_sources` 5–12. Zero CRTC/Panfrost/OOM errors; `banana-ui` restored in **53 ms (0 retries)**. |
+| **D4: 15 s Single-Screen Fallback (RG DS Plus)** | `BANANA_DISPLAY_MODE=single`, `1024x768`, `kmsdrm` | **PASS** | Exit `0`, 5 actions / 1 hand / 0 errors, mean **27.2 FPS**, `MemAvailable` 411–428 MiB, `audio_sources` 6–11, `banana-ui` restored in **53 ms**. |
+
+### 9.4 Remaining Limitations & Pending Manual Hardware Confirmation
+- **Pending manual human confirmation on RG DS Plus:**
+  1. Physical Goodix GT911 touchscreen responsiveness, tap accuracy, and drag-to-reorder ergonomics on the enlarged bottom-screen hand.
+  2. Contextual top-card bar usability (`J1..Jn`, `C1..Cn`, `<`, `>`, `USE`, `SELL`, `RUN INFO`, `OPTIONS`) and consumable card targeting in live gameplay.
+  3. Visual alignment and readability across all states (Main Menu, Blind Select, Playing Hand, Scoring across the hinge, Round Eval, Shop, Booster Packs, Options/Run Info overlays).
+  4. Physical speaker audio + D-pad/analog + Nintendo ABXY prompts in dual-screen mode.
+- **Known Limitations:**
+  - `BANANA_RUMBLE` remains `off` pending the upstream/BananaOS kernel fix for `rocknix-singleadc-joypad.c:989`.
+  - Original 2-stick RG DS (which has two touchscreens) is not hardware-tested here; `dual.lua` targets the single-touchscreen RG DS Plus bottom panel (`BP_MapTouch`).
+  - Minor spacing/alignment refinements in Shop, Booster Packs, or `OVERLAY_MENU` may be tuned after manual visual inspection.

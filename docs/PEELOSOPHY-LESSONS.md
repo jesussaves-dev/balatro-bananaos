@@ -57,3 +57,22 @@
 - **Evidence:** `resources/textures/2x/gamepad_ui.png` row 2 (`col 0=B, 1=A, 2=Y, 3=X`), `engine/controller.lua:96-132`, `globals.lua:501-506`, and `functions/UI_definitions.lua:6126-6156`.
 - **Verified Fact:** Balatro constructs `G.button_mapping` at `globals.lua` load time (before `love.load()`), and matches only specific Nintendo controller name regexes (defaulting `"retrogame_joypad"` to `'Xbox'`).
 - **Transferable Rule:** Inspect the actual glyph atlas pixels, pair true SDL2 positional mapping (`a`=South, `b`=East, `x`=West, `y`=North) with both `Controller.get_console_from_gamepad` hooking and explicit `G.button_mapping` updates so every on-screen button prompt always matches the physical button label.
+
+## Lesson 9 — Restore bottom-panel backlight when launching dual-screen ports via `run-port`
+
+- **Domain:** BananaOS Ports shelf (`run-port` + `one-panel` backlight management)
+- **Evidence:** `/usr/libexec/banana/run-port:64-65` calls `one_panel_dark top`, writing `4` to the bottom panel's `bl_power` and recording the backlight sysfs path in `/run/banana/panel-off`.
+- **Verified Fact:** A dual-screen port launched from the Ports shelf will render to both CRTCs (`SDL_BANANA_PANELS=stack`), but the bottom panel stays dark unless the launcher restores the backlight.
+- **Transferable Rule:** In dual-screen port launchers, check `/run/banana/panel-off`, remove it, and write `0` to `<bl_path>/bl_power` before `exec`ing the runtime; leave it untouched in single-screen mode to preserve battery savings.
+
+## Lesson 10 — Profile full-screen fragment shaders first on dual-panel Mali-G52 (Panfrost)
+
+- **Domain:** Dual-screen `1024x1536` OpenGL ES 2/3 performance on RK3566 / Mali-G52
+- **Evidence:** RG DS Plus hardware A/B benchmark (`1024x1536`): disabling redundant CRT post-process when `CRT == 0` and rendering the swirling background shader to a reusable `512x768` canvas increased steady gameplay FPS from **14.9 FPS -> 44.5 FPS (3.0× speedup)** and reduced texture/canvas memory by **8.5 MiB** (`51.8 -> 43.3 MiB`) without freezing animations or softening UI/text.
+- **Transferable Rule:** Before attempting complex static-UI FBO caching that risks breaking idle animations, eliminate unconditional full-screen post-process passes and downsample low-frequency background shaders to half resolution while keeping foreground UI/text at 1:1 native resolution.
+
+## Lesson 11 — Use a unified coordinate space + bottom contextual bar for single-touch dual-screen handhelds
+
+- **Domain:** Dual-screen UX architecture for asymmetric hardware (RG DS Plus: non-touch top + capacitive touch bottom)
+- **Evidence:** Balatro's `G.ROOM` tile space extended to `1024x1536` (`22 x 33` tiles) with `G.BANANA_BOTTOM_ATTACH`, lifted `Controller:get_cursor_collision` bounds, popup hinge clamping, and a zero-allocation bottom-edge contextual strip for top-screen Jokers/Consumables.
+- **Transferable Rule:** Keeping both displays in one unified engine coordinate space preserves native cross-hinge animations, physics, and controller focus for free; pair it with a compact touch strip on the bottom panel so touch-only players can still select, reorder, use, and sell top-screen inventory items without a top touchscreen.

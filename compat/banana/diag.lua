@@ -79,11 +79,26 @@ local function sample_metrics()
         if ok_a then audio_sources = cnt end
     end
     local console = (G and G.CONTROLLER and G.CONTROLLER.GAMEPAD_CONSOLE) or ""
+    local ok_d, disp = pcall(require, "banana.display")
+    local disp_mode = (ok_d and disp and disp.get_layout and disp.get_layout().mode) or "single"
+    local win_w, win_h = 0, 0
+    if love and love.graphics and love.graphics.getDimensions then
+        local ok_w, w, h = pcall(love.graphics.getDimensions)
+        if ok_w then win_w, win_h = w or 0, h or 0 end
+    end
+    local ok_du, dual_mod = pcall(require, "banana.dual")
+    local dstats = (ok_du and dual_mod and dual_mod.get_stats and dual_mod.get_stats()) or {}
 
     return {
         seq = st.seq,
         uptime = tonumber(string.format("%.2f", uptime)),
         fps = fps,
+        display_mode = disp_mode,
+        win_w = win_w,
+        win_h = win_h,
+        half_res_bg = dstats.half_res_bg and 1 or 0,
+        touch_presses = dstats.touch_presses or 0,
+        bar_taps = dstats.bar_taps or 0,
         rss_kb = proc.VmRSS or 0,
         hwm_kb = proc.VmHWM or 0,
         threads = proc.Threads or 0,

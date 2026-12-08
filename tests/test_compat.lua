@@ -184,6 +184,179 @@ do
     assert_true(j:find('hi\\"there', 1, true) ~= nil, "json escapes quotes")
 end
 
+-- 6. Dual-screen Phase 2 integration tests
+local dual = require("banana.dual")
+do
+    -- Single-screen fallback must keep dual disabled
+    display.configure({ mode = "single", panel_w = 1024, panel_h = 768 })
+    dual.configure({})
+    assert_eq(dual.is_enabled(), false, "dual disabled in single-screen fallback")
+
+    -- Enable dual-screen stacked 1024x1536
+    display.configure({ mode = "dual", panel_w = 1024, panel_h = 768 })
+    dual.configure({ half_res_bg = true, bypass_crt_when_off = true, hand_card_scale = 1.24 })
+    assert_eq(dual.is_enabled(), true, "dual enabled in dual-screen mode")
+
+    -- Mock Moveable & Balatro globals for resize, layout, hit-test, and bar tap tests
+    local function make_node(x, y, w, h)
+        return {
+            T = { x = x or 0, y = y or 0, w = w or 1, h = h or 1, r = 0, scale = 0.95 },
+            VT = { x = x or 0, y = y or 0, w = w or 1, h = h or 1, r = 0, scale = 0.95 },
+            hard_set_VT = function(self) self.VT.x, self.VT.y = self.T.x, self.T.y end,
+            recalculate = function(self) self._recalc = true end,
+            set_alignment = function(self, a) self.alignment = a end,
+        }
+    end
+    local function make_area(w, h)
+        local a = make_node(0, 0, w, h)
+        a.cards = {}
+        a.highlighted = {}
+        a.unhighlight_all = function(self)
+            for _, c in ipairs(self.cards) do c.highlighted = false end
+            self.highlighted = {}
+        end
+        a.add_to_highlighted = function(self, c)
+            c.highlighted = true
+            self.highlighted = { c }
+        end
+        a.remove_from_highlighted = function(self, c)
+            c.highlighted = false
+            self.highlighted = {}
+        end
+        return a
+    end
+
+    _G.Moveable = function(x, y, w, h) return make_node(x, y, w, h) end
+    local sold_card, used_card, run_info_called, options_called = nil, nil, false, false
+    local j1 = { ability = { name = "Joker" }, sell_cost = 2, T = { scale = 0.95 } }
+    local j2 = { ability = { name = "Blueprint" }, sell_cost = 5, T = { scale = 0.95 } }
+    local c1 = {
+        ability = { name = "The Fool" },
+        sell_cost = 1,
+        T = { scale = 0.95 },
+        can_use_consumeable = function() return true end,
+    }
+    local h1 = { T = { scale = 0.95 } }
+    local p1 = { T = { scale = 1.24 } }
+
+    _G.G = {
+        TILESIZE = 20,
+        TILESCALE = 3.65,
+        TILE_W = 20,
+        TILE_H = 11.5,
+        ROOM_PADDING_W = 1,
+        ROOM_PADDING_H = 0.7,
+        CARD_W = 2.0488,
+        CARD_H = 2.7512,
+        STAGES = { MAIN_MENU = 1, RUN = 2 },
+        STAGE = 2,
+        STATES = {
+            SELECTING_HAND = 1, DRAW_TO_HAND = 2, HAND_PLAYED = 3, PLAY_TAROT = 4,
+            SHOP = 5, BLIND_SELECT = 6, ROUND_EVAL = 7,
+            TAROT_PACK = 8, SPECTRAL_PACK = 9, PLANET_PACK = 10,
+            STANDARD_PACK = 11, BUFFOON_PACK = 12, SMODS_BOOSTER_OPENED = 13,
+        },
+        STATE = 1,
+        window_prev = { w = 1606, h = 941.7, orig_scale = 3.65, orig_ratio = 1606 / 941.7 },
+        ROOM = make_node(1, 0.7, 20, 11.5),
+        ROOM_ATTACH = make_node(0, 0, 20, 11.5),
+        jokers = make_area(10.04, 2.61),
+        consumeables = make_area(4.71, 2.61),
+        play = make_area(10.86, 2.61),
+        hand = make_area(12.29, 2.61),
+        deck = make_area(2.25, 2.61),
+        discard = make_area(2.05, 2.75),
+        shop = make_node(0, 0, 14, 8),
+        blind_select = make_node(0, 0, 14, 8),
+        OVERLAY_MENU = nil,
+        I = { POPUP = {} },
+        FUNCS = {
+            sell_card = function(e) sold_card = e.config.ref_table end,
+            use_card = function(e) used_card = e.config.ref_table end,
+            run_info = function() run_info_called = true end,
+            options = function() options_called = true end,
+        },
+    }
+    _G.G.jokers.cards = { j1, j2 }
+    _G.G.consumeables.cards = { c1 }
+    _G.G.hand.cards = { h1 }
+    _G.G.play.cards = { p1 }
+    _G.G.shop.alignment = { major = _G.G.hand, type = "tmi", offset = { x = 0, y = -5.3 } }
+    _G.G.blind_select.alignment = { major = _G.G.hand, type = "bmi", offset = { x = 0, y = -15 } }
+
+    -- Test resize at 1024x1536 (no portrait clamp)
+    dual.on_resize(1024, 1536)
+    local geom = dual.get_geometry()
+    assert_eq(geom.total_w_px, 1024, "dual resize total_w=1024")
+    assert_eq(geom.total_h_px, 1536, "dual resize total_h=1536 (not clamped to 1024)")
+    assert_true(geom.top_h_tiles > 16.0 and geom.top_h_tiles < 17.0, "top panel height ~16.5 tiles")
+    assert_true(_G.G.BANANA_BOTTOM_ATTACH ~= nil, "BANANA_BOTTOM_ATTACH created")
+    assert_true(_G.G.BANANA_BOTTOM_ATTACH.T.y > geom.bot_y_tiles, "BANANA_BOTTOM_ATTACH inside bottom screen")
+
+    -- Test Controller bounds cull lifted to full dual height
+    local seen_tile_h = nil
+    local FakeController = {
+        get_cursor_collision = function(self, pt)
+            seen_tile_h = _G.G.TILE_H
+            return pt.y <= _G.G.TILE_H
+        end,
+    }
+    dual.hook_controller(FakeController)
+    assert_eq(FakeController:get_cursor_collision({ x = 10, y = 25 }), true, "bottom-screen cursor passes collision bounds")
+    assert_true(seen_tile_h > 32.0, "G.TILE_H expanded to ~33 tiles during collision check")
+    assert_eq(_G.G.TILE_H, 11.5, "G.TILE_H restored after collision check")
+
+    -- Test install_hooks + set_screen_positions + on_update
+    _G.set_screen_positions = function() end
+    dual.install_hooks()
+    _G.set_screen_positions()
+    assert_true(_G.G.jokers.T.y < geom.top_h_tiles, "jokers placed on top screen")
+    assert_true(_G.G.consumeables.T.y < geom.top_h_tiles, "consumeables placed on top screen")
+    assert_true(_G.G.play.T.y < geom.top_h_tiles, "play area placed on top screen")
+    assert_true(_G.G.hand.T.y > geom.bot_y_tiles, "hand placed on bottom screen")
+    assert_eq(_G.G.hand.T.w, 16.2, "hand widened to 16.2 tiles on bottom screen")
+    assert_true(_G.G.deck.T.y > geom.bot_y_tiles, "deck placed on bottom screen")
+
+    -- Test popup hinge clamping & enlarged hand card scales & state UIBoxes
+    local top_pop = make_node(5, 13.5, 4, 4.0) -- crosses hinge at 16.5
+    local bot_pop = make_node(5, 17.0, 4, 3.0) -- overlaps bar strip
+    _G.G.I.POPUP = { top_pop, bot_pop }
+    dual.on_update(0.016)
+    assert_eq(h1.T.scale, 1.24, "hand card enlarged to 1.24x in SELECTING_HAND")
+    assert_eq(p1.T.scale, 0.95, "play card restored to 0.95x on top screen")
+    assert_eq(_G.G.shop.alignment.major, _G.G.BANANA_BOTTOM_ATTACH, "shop anchored to bottom screen")
+    assert_eq(_G.G.blind_select.alignment.major, _G.G.BANANA_BOTTOM_ATTACH, "blind_select anchored to bottom screen")
+    assert_true(top_pop.T.y + top_pop.T.h < geom.top_h_tiles, "top popup clamped above hinge")
+    assert_true(bot_pop.T.y > geom.top_h_tiles + 1.5, "bottom popup clamped below contextual bar")
+
+    -- Test contextual top-card bar: quick RUN INFO tap, Joker select, reorder, sell, Consumable use
+    assert_eq(dual.handle_bar_tap(860, 800), true, "bar consumes RUN INFO tap")
+    assert_eq(run_info_called, true, "RUN INFO callback triggered from bar")
+    assert_eq(dual.handle_bar_tap(950, 800), true, "bar consumes OPTIONS tap")
+    assert_eq(options_called, true, "OPTIONS callback triggered from bar")
+
+    -- Select Joker 1 (leftmost pill)
+    assert_eq(dual.handle_bar_tap(45, 800), true, "select Joker 1 pill")
+    assert_eq(j1.highlighted, true, "Joker 1 highlighted on top screen")
+    -- Reorder Joker 1 right (>) -> now at index 2 (button spans 802..848)
+    assert_eq(dual.handle_bar_tap(825, 800), true, "tap move-right on Joker 1")
+    assert_eq(_G.G.jokers.cards[2], j1, "Joker 1 reordered to slot 2")
+    -- Sell Joker 1 (button spans 854..952)
+    assert_eq(dual.handle_bar_tap(900, 800), true, "tap SELL on Joker 1")
+    assert_eq(sold_card, j1, "G.FUNCS.sell_card called with Joker 1")
+
+    -- Select Consumable 1 and tap USE (button spans 762..848)
+    assert_eq(dual.handle_bar_tap(220, 800), true, "select Consumable 1 pill")
+    assert_eq(c1.highlighted, true, "Consumable 1 highlighted on top screen")
+    assert_eq(dual.handle_bar_tap(805, 800), true, "tap USE on Consumable 1")
+    assert_eq(used_card, c1, "G.FUNCS.use_card called with Consumable 1")
+
+    -- Restore globals cleanly
+    _G.G = nil
+    _G.Moveable = nil
+    _G.set_screen_positions = nil
+end
+
 print(string.format("compat unit tests: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

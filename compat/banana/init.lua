@@ -8,14 +8,16 @@ local rumble  = require("banana.rumble")
 local memory  = require("banana.memory")
 local display = require("banana.display")
 local input   = require("banana.input")
+local dual    = require("banana.dual")
 local diag    = require("banana.diag")
 
 local M = {
-    VERSION = "0.1.0",
+    VERSION = "0.2.0",
     rumble = rumble,
     memory = memory,
     display = display,
     input = input,
+    dual = dual,
     diag = diag,
 }
 
@@ -51,6 +53,12 @@ local function configure_from_env()
         touch_enabled = env_bool("BANANA_TOUCH", display_mode == "dual"),
     })
 
+    dual.configure({
+        half_res_bg = env_bool("BANANA_HALF_RES_BG", true),
+        bypass_crt_when_off = env_bool("BANANA_BYPASS_CRT", true),
+        hand_card_scale = tonumber(os.getenv("BANANA_HAND_SCALE")) or 1.24,
+    })
+
     local is_handheld = (board == "rgds-plus" or board == "rgds")
     input.configure({
         board = board,
@@ -77,6 +85,7 @@ function M.on_main()
     end
     if _G.Controller then
         input.hook_controller(_G.Controller)
+        dual.hook_controller(_G.Controller)
     end
 
     -- Wrap love.load
@@ -94,6 +103,7 @@ function M.on_main()
             end
             rumble.install_hooks()
             input.install_hooks()
+            dual.install_hooks()
             diag.init({
                 enabled = env_bool("BANANA_DIAG", false),
                 mode = os.getenv("BANANA_DIAG_MODE") or "passive",
@@ -116,6 +126,7 @@ function M.on_main()
             -- Clamp large dt spikes (e.g. after lid suspend/resume)
             if dt and dt > 0.1 then dt = 0.1 end
             local res = orig_update(dt)
+            dual.on_update(dt)
             memory.on_update(_G.G)
             diag.on_update(dt)
             return res

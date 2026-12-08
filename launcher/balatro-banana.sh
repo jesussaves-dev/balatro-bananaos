@@ -39,6 +39,17 @@ detect_board() {
 BOARD="$(detect_board)"
 export BANANA_BOARD="$BOARD"
 
+# Optional ephemeral diagnostic overrides (tmpfs only; never persisted on exFAT)
+if [ -r /tmp/balatro-diag.env ]; then
+    # shellcheck disable=SC1091
+    . /tmp/balatro-diag.env
+fi
+
+# Re-resolve paths in case /tmp/balatro-diag.env overrode them
+LOVE_BIN="${BANANA_LOVE_BIN:-$APP_DIR/bin/love-banana}"
+GAME_ARCHIVE="${BANANA_BALATRO_ARCHIVE:-$APP_DIR/balatro-banana.love}"
+ALSOFT_CFG="${BANANA_ALSOFT_CONF:-$APP_DIR/alsoft.conf}"
+
 # Verify required local artifacts exist
 if [ ! -x "$LOVE_BIN" ]; then
     echo "ERROR: Native LÖVE runtime not executable: $LOVE_BIN" >&2
@@ -65,13 +76,24 @@ export LOVE_GRAPHICS_USE_OPENGLES=1
 export SDL_KMSDRM_FIRST="${BANANA_TOP:-DSI-2}"
 export SDL_KMSDRM_REQUIRE_DRM_MASTER=0
 
-DISPLAY_MODE="${BANANA_DISPLAY_MODE:-single}"
+DISPLAY_MODE="${BANANA_DISPLAY_MODE:-dual}"
 export BANANA_DISPLAY_MODE="$DISPLAY_MODE"
 if [ "$DISPLAY_MODE" = "dual" ]; then
-    # Phase 2 dual-screen mode via BananaOS zero-copy GBM stacked surface
+    # Phase 2 dual-screen mode via BananaOS zero-copy GBM stacked surface (1024x1536)
     export SDL_VIDEODRIVER="offscreen"
     export SDL_BANANA_PANELS="stack"
+    export SDL_BANANA_TOP="${BANANA_TOP:-DSI-2}"
+    # run-port calls one_panel_dark top before launching ports; re-enable bottom backlight
+    # cleanly for dual-screen mode without modifying system firmware/rootfs scripts.
+    if [ -r /run/banana/panel-off ]; then
+        _bl_path="$(cat /run/banana/panel-off 2>/dev/null || true)"
+        rm -f /run/banana/panel-off
+        if [ -n "$_bl_path" ] && [ -w "$_bl_path/bl_power" ]; then
+            echo 0 > "$_bl_path/bl_power" 2>/dev/null || true
+        fi
+    fi
 else
+    # Single-screen fallback (1024x768 top panel, bottom panel stays dark)
     export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-kmsdrm}"
     unset SDL_BANANA_PANELS
 fi
@@ -95,12 +117,6 @@ if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
     else
         export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b2,back:b8,start:b9,guide:b10,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,platform:Linux,"
     fi
-fi
-
-# Optional ephemeral diagnostic overrides (tmpfs only; never persisted on exFAT)
-if [ -r /tmp/balatro-diag.env ]; then
-    # shellcheck disable=SC1091
-    . /tmp/balatro-diag.env
 fi
 
 # Safe compatibility defaults (rumble OFF by default until kernel joypad driver fix)
