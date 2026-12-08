@@ -84,3 +84,50 @@
 ## 4. Phase 2 Dual-Screen & Touchscreen Readiness
 
 `compat/banana/display.lua` and `launcher/balatro-banana.sh` already abstract single (`1024x768`, `SDL_VIDEODRIVER=kmsdrm`) vs dual (`1024x1536`, `SDL_VIDEODRIVER=offscreen`, `SDL_BANANA_PANELS=stack` zero-copy GBM) layouts and Goodix touch coordinate mapping (`display.map_touch(x, y)`). Dual-screen UI splitting (top: playfield/jokers/blinds; bottom: hand/deck/run info + touch) is intentionally deferred until Stage S1 & S2 confirm single-screen stability on hardware.
+
+## 8. Post-S2 Manual Hardware Testing: Audio, D-Pad & Nintendo Layout Fixes
+
+Manual playtesting of `Balatro-Native` on the RG DS Plus identified three usability defects. Each was traced to its verified root cause, fixed in the native port, and verified via automated tests + on-device probes.
+
+### 8.1 No Audible Sound or Music
+- **Verified Root Cause:**
+  - `banana-ui`'s `Sound::release(true)` (`ui/src/sound.cpp:131`) waits at most **500 ms** (`100 × 5 ms`) for its audio thread to close ALSA before launching a port.
+  - On the RG DS Plus, after menu click/launch sounds play (`ready` + `insert` + 150 ms tail), `snd_pcm_close()` on the `aw88166` speaker amplifiers takes **~600 ms** (`ui/src/sound.h:5-6`).
+  - `banana-ui.log` on manual launch confirmed the timeout (`game start: the menu let go in 570 ms (the sound device 507 ms)`), and `balatro-banana.log` recorded `Could not open device.` (`alcOpenDevice(NULL)` -> ALSA `EBUSY`), causing LÖVE 11.5 to silently fall back to `NullAudio` for the entire session.
+  - Mixer (`amixer` AW88166 attenuation `0` = 100% volume), `/etc/asound.conf` (`banana_eq` -> `hw:1` @ 48 kHz S16_LE), and `settings.jkr` (`volume=50, music_volume=100, game_sounds_volume=100`) were all healthy.
+- **Fix:**
+  - Added `wait_audio_free()` in `launcher/balatro-banana.sh` before `exec "$LOVE_BIN"`: polls `/proc/[0-9]*/fd/*` for any `/dev/snd/pcm*` handle (up to 2.5 s at 50 ms intervals; 0 ms overhead when already free).
+  - Replaced deprecated `hrtf = false` with `stereo-encoding = basic` in `runtime/alsoft.conf` (eliminating OpenAL Soft 1.24.3 deprecation warning).
+  - Added `audio_sources` (`love.audio.getActiveSourceCount()`) to `compat/banana/diag.lua` live telemetry.
+- **Verified Evidence:**
+  - On-device `wait_audio_free` race test detected a held `/dev/snd/pcm*` FD and waited 450 ms until release.
+  - On-device 30 s and 12 s real-display KMSDRM runs logged **zero** `Could not open device.` or `[ALSOFT]` warnings, and live UDP telemetry confirmed `audio_sources: 7–11` active sources during gameplay.
+  - **Pending manual confirmation:** Audible speaker output when launched manually from `banana-ui` immediately after menu click sounds.
+
+### 8.2 Non-Functional D-Pad
+- **Verified Root Cause:**
+  - `rk3568-anbernic-rg-ds-plus.dts` (`sw1..sw4`) and the on-device SDL2 2.32.10 probe (`retrogame_joypad`: `axes=4, buttons=17, hats=0`) proved the D-pad is wired as **4 buttons** (`BTN_DPAD_UP/DOWN/LEFT/RIGHT` -> `b13/b14/b15/b16`), not a hat (`h0.*`).
+  - `launcher/balatro-banana.sh` had exported `SDL_GAMECONTROLLERCONFIG` with `dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2`, overriding SDL2's built-in mapping and breaking all D-pad navigation.
+- **Fix:**
+  - Updated `SDL_GAMECONTROLLERCONFIG` in `launcher/balatro-banana.sh` to `dpup:b13,dpdown:b14,dpleft:b15,dpright:b16` while continuing to omit `rightx`/`righty`/`rightstick` on 1-stick `rgds-plus` (and preserving them on 2-stick `rgds`).
+- **Verified Evidence:**
+  - On-device SDL2 probe with `launch.sh`'s exact `SDL_GAMECONTROLLERCONFIG` confirmed `dpup -> button 14`, `dpdown -> button 15`, `dpleft -> button 16`, `dpright -> button 17`, `leftx -> axis 1`, `lefty -> axis 2`, and `rightx/righty/rightstick -> nil`.
+  - **Pending manual confirmation:** Physical D-pad + left stick independent navigation in Balatro menus and gameplay.
+
+### 8.3 Xbox Layout & Button Prompts Instead of Nintendo ABXY
+- **Verified Root Cause:**
+  - **Both visual and input mapping:**
+    1. Balatro's `Controller:get_console_from_gamepad()` (`engine/controller.lua:116`) only matches Nintendo patterns (`Wii`, `SNES`, `Switch`, `Joy-Con`) and defaulted `"retrogame_joypad"` to `'Xbox'` (row `y=0` of `gamepad_ui.png`).
+    2. `rk3568-anbernic-rg-ds-plus.dts` wires `BTN_SOUTH` (`b0`) = physical **B** (bottom), `BTN_EAST` (`b1`) = physical **A** (right), `BTN_NORTH` (`b2`) = physical **X** (top), `BTN_WEST` (`b3`) = physical **Y** (left).
+    3. `globals.lua:501` constructs `G.button_mapping` at file load time *before* `love.load()`, so setting `G.F_SWAP_AB_BUTTONS` later without also updating `G.button_mapping` left physical button actions out of sync with button pips.
+- **Fix:**
+  - Set true SDL2 positional face button mapping in `launcher/balatro-banana.sh`: `a:b0,b:b1,x:b3,y:b2` (South=B, East=A, West=Y, North=X).
+  - Updated `compat/banana/input.lua` & `init.lua` to default `rgds-plus` / `rgds` to `console_glyphs="Nintendo"`, `swap_ab=true`, `swap_xy=false`, register `"retrogame_joypad"` in `G.ARGS.gamepad_patterns.Nintendo`, hook `Controller.get_console_from_gamepad` before `Game:start_up()`, and explicitly update `G.button_mapping` in lockstep with `G.F_SWAP_AB_PIPS`:
+    - Physical **A** (East, `b1`) -> Confirm (`a`) -> Nintendo **`A`** glyph (row 2, col 1)
+    - Physical **B** (South, `b0`) -> Cancel (`b`) -> Nintendo **`B`** glyph (row 2, col 0)
+    - Physical **Y** (West, `b3`) -> Play Hand (`x`) -> Nintendo **`Y`** glyph (row 2, col 2)
+    - Physical **X** (North, `b2`) -> Discard (`y`) -> Nintendo **`X`** glyph (row 2, col 3)
+- **Verified Evidence:**
+  - Verified exact glyphs in `resources/textures/2x/gamepad_ui.png` row 2 (`B`, `A`, `Y`, `X`).
+  - 56/56 unit tests passed on host LuaJIT and ARM64 QEMU, including `G.button_mapping` lockstep and `GAMEPAD_CONSOLE == "Nintendo"` checks.
+  - **Pending manual confirmation:** On-screen Nintendo prompts and matching physical A/B/X/Y behavior during human play on the RG DS Plus.

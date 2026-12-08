@@ -51,10 +51,12 @@ local function configure_from_env()
         touch_enabled = env_bool("BANANA_TOUCH", display_mode == "dual"),
     })
 
+    local is_handheld = (board == "rgds-plus" or board == "rgds")
     input.configure({
         board = board,
-        swap_ab = env_bool("BANANA_SWAP_AB", false),
+        swap_ab = env_bool("BANANA_SWAP_AB", is_handheld),
         swap_xy = env_bool("BANANA_SWAP_XY", false),
+        console_glyphs = os.getenv("BANANA_GLYPHS") or (is_handheld and "Nintendo" or "auto"),
     })
 end
 
@@ -72,6 +74,9 @@ function M.on_main()
     memory.install_image_hook()
     if _G.Game then
         memory.hook_game(_G.Game)
+    end
+    if _G.Controller then
+        input.hook_controller(_G.Controller)
     end
 
     -- Wrap love.load

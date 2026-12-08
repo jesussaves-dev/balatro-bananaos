@@ -73,6 +73,13 @@ local function sample_metrics()
     local dollars = (G and G.GAME and G.GAME.dollars) or 0
     local hands = (G and G.GAME and G.GAME.current_round and G.GAME.current_round.hands_left) or -1
 
+    local audio_sources = -1
+    if love and love.audio and love.audio.getActiveSourceCount then
+        local ok_a, cnt = pcall(love.audio.getActiveSourceCount)
+        if ok_a then audio_sources = cnt end
+    end
+    local console = (G and G.CONTROLLER and G.CONTROLLER.GAMEPAD_CONSOLE) or ""
+
     return {
         seq = st.seq,
         uptime = tonumber(string.format("%.2f", uptime)),
@@ -90,6 +97,8 @@ local function sample_metrics()
         rumble_mode = rstats.mode,
         rumble_sent = rstats.calls_sent,
         rumble_suppressed = rstats.calls_suppressed,
+        audio_sources = audio_sources,
+        gamepad_console = console,
         stage = gstage,
         state = gstate,
         ante = ante,

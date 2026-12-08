@@ -134,6 +134,45 @@ do
     input.configure({ board = "rgds" })
     assert_eq(input.should_ignore_axis("rightx", 0.9), false, "original rgds preserves rightx")
     assert_eq(input.should_ignore_axis("righty", -0.9), false, "original rgds preserves righty")
+
+    -- Nintendo layout & button_mapping lockstep tests
+    input.configure({ board = "rgds-plus" })
+    local icfg = input.get_config()
+    assert_eq(icfg.swap_ab, true, "rgds-plus defaults swap_ab=true (Nintendo East=A confirm)")
+    assert_eq(icfg.swap_xy, false, "rgds-plus defaults swap_xy=false (SDL positional X/Y)")
+    assert_eq(icfg.console_glyphs, "Nintendo", "rgds-plus defaults console_glyphs=Nintendo")
+
+    local sprite_pos = { x = 1, y = 0 }
+    local fake_atlas = {}
+    local fakeG = {
+        button_mapping = {},
+        ARGS = {},
+        ASSET_ATLAS = { gamepad_ui = fake_atlas },
+        I = { SPRITE = { { atlas = fake_atlas, sprite_pos = sprite_pos, set_sprite_pos = function() end } } },
+        CONTROLLER = {
+            GAMEPAD_CONSOLE = "Xbox",
+            get_console_from_gamepad = function(self, name) return "Xbox" end,
+        },
+    }
+    input.apply_game_flags(fakeG)
+    assert_eq(fakeG.F_SWAP_AB_BUTTONS, true, "F_SWAP_AB_BUTTONS enabled on rgds-plus")
+    assert_eq(fakeG.F_SWAP_AB_PIPS, true, "F_SWAP_AB_PIPS enabled on rgds-plus")
+    assert_eq(fakeG.F_SWAP_XY_BUTTONS, false, "F_SWAP_XY_BUTTONS disabled on rgds-plus")
+    assert_eq(fakeG.button_mapping.a, "b", "button_mapping maps SDL a (South/B) -> b (Cancel)")
+    assert_eq(fakeG.button_mapping.b, "a", "button_mapping maps SDL b (East/A) -> a (Confirm)")
+    assert_eq(fakeG.button_mapping.x, nil, "button_mapping preserves SDL x (West/Y) -> x (Play)")
+    assert_eq(fakeG.button_mapping.y, nil, "button_mapping preserves SDL y (North/X) -> y (Discard)")
+    assert_eq(fakeG.CONTROLLER.GAMEPAD_CONSOLE, "Nintendo", "GAMEPAD_CONSOLE forced to Nintendo")
+    assert_eq(sprite_pos.y, 2, "existing gamepad_ui sprites refreshed to Nintendo row y=2")
+    assert_eq(fakeG.CONTROLLER:get_console_from_gamepad("retrogame_joypad"), "Nintendo", "retrogame_joypad resolves to Nintendo")
+
+    -- Optional override back to Xbox-style South=Confirm (prompts stay in lockstep)
+    input.configure({ board = "rgds-plus", swap_ab = false })
+    input.apply_game_flags(fakeG)
+    assert_eq(fakeG.F_SWAP_AB_BUTTONS, false, "swap_ab=false clears F_SWAP_AB_BUTTONS")
+    assert_eq(fakeG.F_SWAP_AB_PIPS, false, "swap_ab=false clears F_SWAP_AB_PIPS")
+    assert_eq(fakeG.button_mapping.a, nil, "swap_ab=false clears button_mapping.a")
+    assert_eq(fakeG.button_mapping.b, nil, "swap_ab=false clears button_mapping.b")
 end
 
 -- 5. Diagnostics JSON encoding check

@@ -82,13 +82,18 @@ if [ -f "$ALSOFT_CFG" ]; then
 fi
 
 # Controller: board-aware SDL_GAMECONTROLLERCONFIG for retrogame_joypad
-# RG DS Plus has ONE physical stick (omit rightx/righty to avoid floating ADC noise).
-# Original RG DS has TWO physical sticks (keep rightx/righty).
+# Verified from rk3568-anbernic-rg-ds-plus.dts + SDL2 2.32.10 evdev probe:
+#   - D-pad is 4 buttons (dpup:b13, dpdown:b14, dpleft:b15, dpright:b16), NOT a hat.
+#   - True SDL2 positional face buttons: a(South/B)=b0, b(East/A)=b1, x(West/Y)=b3, y(North/X)=b2.
+#     compat/banana/input.lua pairs this with Nintendo glyphs + A/B confirm/cancel swap so every
+#     on-screen prompt (A/B/X/Y) matches the physical button label on the handheld.
+#   - RG DS Plus has ONE physical stick (omit rightx/righty/rightstick to avoid floating ADC noise).
+#   - Original RG DS has TWO physical sticks (keep rightx/righty/rightstick).
 if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
     if [ "$BOARD" = "rgds" ]; then
-        export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b2,y:b3,back:b8,start:b9,guide:b10,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
+        export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b2,back:b8,start:b9,guide:b10,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,rightstick:b12,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
     else
-        export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b2,y:b3,back:b8,start:b9,guide:b10,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,platform:Linux,"
+        export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b2,back:b8,start:b9,guide:b10,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,leftstick:b11,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,platform:Linux,"
     fi
 fi
 
@@ -108,4 +113,34 @@ export BANANA_VSYNC="${BANANA_VSYNC:-1}"
 ulimit -c 0 2>/dev/null || true
 
 LOG_FILE="$LOG_DIR/balatro-banana.log"
+
+# Wait for ALSA playback device to be released by banana-ui before starting LÖVE.
+# On RG DS Plus, aw88166 snd_pcm_close() takes ~600 ms while banana-ui's Sound::release()
+# times out at 500 ms. If love-banana calls alcOpenDevice() while /dev/snd/pcm* is still
+# held open, OpenAL Soft fails with EBUSY ("Could not open device.") and LÖVE falls back
+# to silent NullAudio for the entire session.
+wait_audio_free() {
+    _waited=0
+    while [ "$_waited" -lt 2500 ]; do
+        _busy=0
+        for _fd in /proc/[0-9]*/fd/*; do
+            [ -L "$_fd" ] || continue
+            case "$(readlink "$_fd" 2>/dev/null || true)" in
+                /dev/snd/pcm*)
+                    _busy=1
+                    break
+                    ;;
+            esac
+        done
+        [ "$_busy" -eq 0 ] && break
+        sleep 0.05 2>/dev/null || usleep 50000 2>/dev/null || sleep 1
+        _waited=$((_waited + 50))
+    done
+    if [ "$_waited" -gt 0 ]; then
+        sleep 0.05 2>/dev/null || usleep 50000 2>/dev/null || true
+        printf 'balatro-banana: waited %d ms for ALSA playback device release\n' "$_waited" >> "$LOG_FILE"
+    fi
+}
+wait_audio_free
+
 exec "$LOVE_BIN" "$GAME_ARCHIVE" >> "$LOG_FILE" 2>&1

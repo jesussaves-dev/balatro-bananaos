@@ -36,3 +36,24 @@
 - **Domain:** Embedded handheld crash/freeze forensics
 - **Evidence:** During the RG DS Plus freeze, local exFAT logs lost the post-freeze kernel snapshot and left the exFAT volume dirty (`Volume was not properly unmounted`).
 - **Transferable Rule:** Mount `/data` read-only during diagnostic soak runs, stream compact heartbeats off-device via UDP (`luasocket`) to a host collector/watchdog, and inspect `/sys/fs/pstore/` (`ramoops`) after any hard reset.
+
+## Lesson 6 — Guard against parent UI ALSA close races when launching OpenAL/ALSA ports
+
+- **Domain:** Embedded Linux ALSA exclusive-device handoff (BananaOS `banana-ui` -> LÖVE / OpenAL Soft)
+- **Evidence:** `ui/src/sound.cpp:131` (`Sound::release` 500 ms wait timeout), `ui/src/sound.h:5-6` (`aw88166` `snd_pcm_close` takes ~600 ms), `banana-ui.log` (`the sound device 507 ms`), and `balatro-banana.log` (`Could not open device.`).
+- **Verified Fact:** Absence of ALSA/OpenAL errors in idle SSH tests does not prove audio works on interactive launch: when `banana-ui` plays menu click/launch sounds immediately before spawning a port, `aw88166` can still hold `/dev/snd/pcm*` open past `Sound::release()`'s 500 ms timeout, causing `alcOpenDevice()` -> `EBUSY` and silent fallback to LÖVE's `NullAudio`.
+- **Transferable Rule:** Before `exec`ing any ALSA/OpenAL game on hardware with slow amplifier teardown, poll `/proc/[0-9]*/fd/*` for open `/dev/snd/pcm*` handles with a bounded wait (0 ms overhead when already free), and log active audio source counts in live diagnostics.
+
+## Lesson 7 — Verify evdev D-pad encoding (buttons vs hat) and face-button keycodes directly on hardware
+
+- **Domain:** Linux evdev + SDL2 `SDL_GAMECONTROLLERCONFIG` on embedded handhelds
+- **Evidence:** `rk3568-anbernic-rg-ds-plus.dts` (`BTN_DPAD_*` -> `b13..b16`, `BTN_SOUTH/EAST/NORTH/WEST` -> `b0..b3`), `/proc/bus/input/devices` (`ABS=1b`, `hats=0`), and on-device SDL2 probe.
+- **Verified Fact:** Exporting an `SDL_GAMECONTROLLERCONFIG` with `dpup:h0.1` overrides SDL2's built-in mapping and breaks D-pad input on devices whose kernel driver reports `BTN_DPAD_*` buttons instead of `ABS_HAT0*`.
+- **Transferable Rule:** Always inspect `/proc/bus/input/devices`, the board DTS, and SDL2's actual `getGamepadMapping()` on target hardware before writing a custom `SDL_GAMECONTROLLERCONFIG`.
+
+## Lesson 8 — Keep gamepad glyph row, `F_SWAP_*_PIPS`, and `G.button_mapping` in strict lockstep
+
+- **Domain:** Balatro / LÖVE controller prompt & input localization for Nintendo-layout handhelds
+- **Evidence:** `resources/textures/2x/gamepad_ui.png` row 2 (`col 0=B, 1=A, 2=Y, 3=X`), `engine/controller.lua:96-132`, `globals.lua:501-506`, and `functions/UI_definitions.lua:6126-6156`.
+- **Verified Fact:** Balatro constructs `G.button_mapping` at `globals.lua` load time (before `love.load()`), and matches only specific Nintendo controller name regexes (defaulting `"retrogame_joypad"` to `'Xbox'`).
+- **Transferable Rule:** Inspect the actual glyph atlas pixels, pair true SDL2 positional mapping (`a`=South, `b`=East, `x`=West, `y`=North) with both `Controller.get_console_from_gamepad` hooking and explicit `G.button_mapping` updates so every on-screen button prompt always matches the physical button label.
