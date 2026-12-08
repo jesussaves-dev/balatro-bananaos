@@ -21,7 +21,8 @@ for shf in \
     "$ROOT/scripts/build-love-runtime.sh" \
     "$ROOT/scripts/package-balatro.sh" \
     "$ROOT/launcher/balatro-banana.sh" \
-    "$ROOT/tests/run-all-tests.sh"
+    "$ROOT/tests/run-all-tests.sh" \
+    "$ROOT/tools/visual-tour.sh"
 do
     sh -n "$shf"
     echo "  [OK] sh -n $(basename "$shf")"

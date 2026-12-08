@@ -194,7 +194,7 @@ do
 
     -- Enable dual-screen stacked 1024x1536
     display.configure({ mode = "dual", panel_w = 1024, panel_h = 768 })
-    dual.configure({ half_res_bg = true, bypass_crt_when_off = true, hand_card_scale = 1.24 })
+    dual.configure({ half_res_bg = true, bypass_crt_when_off = true, hand_card_scale = 1.5 })
     assert_eq(dual.is_enabled(), true, "dual enabled in dual-screen mode")
 
     -- Mock Moveable & Balatro globals for resize, layout, hit-test, and bar tap tests
@@ -202,9 +202,17 @@ do
         return {
             T = { x = x or 0, y = y or 0, w = w or 1, h = h or 1, r = 0, scale = 0.95 },
             VT = { x = x or 0, y = y or 0, w = w or 1, h = h or 1, r = 0, scale = 0.95 },
+            role = {},
             hard_set_VT = function(self) self.VT.x, self.VT.y = self.T.x, self.T.y end,
             recalculate = function(self) self._recalc = true end,
-            set_alignment = function(self, a) self.alignment = a end,
+            -- like Moveable:set_alignment: only role.major moves a box
+            set_alignment = function(self, a)
+                self.alignment = self.alignment or { offset = { x = 0, y = 0 } }
+                self.alignment.type = a.type or self.alignment.type
+                self.alignment.bond = a.bond or self.alignment.bond
+                if a.offset then self.alignment.offset = a.offset end
+                if a.major then self.role.major = a.major end
+            end,
         }
     end
     local function make_area(w, h)
@@ -237,7 +245,7 @@ do
         can_use_consumeable = function() return true end,
     }
     local h1 = { T = { scale = 0.95 } }
-    local p1 = { T = { scale = 1.24 } }
+    local p1 = { T = { scale = 1.5 } }
 
     _G.G = {
         TILESIZE = 20,
@@ -268,6 +276,7 @@ do
         discard = make_area(2.05, 2.75),
         shop = make_node(0, 0, 14, 8),
         blind_select = make_node(0, 0, 14, 8),
+        round_eval = make_node(0, 0, 14, 8),
         OVERLAY_MENU = nil,
         I = { POPUP = {} },
         FUNCS = {
@@ -282,7 +291,13 @@ do
     _G.G.hand.cards = { h1 }
     _G.G.play.cards = { p1 }
     _G.G.shop.alignment = { major = _G.G.hand, type = "tmi", offset = { x = 0, y = -5.3 } }
+    _G.G.shop.role.major = _G.G.hand
     _G.G.blind_select.alignment = { major = _G.G.hand, type = "bmi", offset = { x = 0, y = -15 } }
+    _G.G.blind_select.role.major = _G.G.hand
+    _G.G.round_eval.alignment = { major = _G.G.hand, type = "bm", offset = { x = 0, y = 19 } }
+    _G.G.round_eval.role.major = _G.G.hand
+    _G.G.jokers.config = { card_limit = 5 }
+    _G.G.consumeables.config = { card_limit = 2 }
 
     -- Test resize at 1024x1536 (no portrait clamp)
     dual.on_resize(1024, 1536)
@@ -306,50 +321,150 @@ do
     assert_true(seen_tile_h > 32.0, "G.TILE_H expanded to ~33 tiles during collision check")
     assert_eq(_G.G.TILE_H, 11.5, "G.TILE_H restored after collision check")
 
+    -- Booster packs: events run with G.ROOM.T.h lifted (card.lua emplaces pack cards only above ROOM.T.h)
+    local seen_room_h = nil
+    _G.EventManager = { update = function(self) seen_room_h = _G.G.ROOM.T.h end }
+    local seen_focus_h = nil
+    FakeController.is_node_focusable = function(self, node) seen_focus_h = _G.G.ROOM.T.h; return node.T.y < _G.G.ROOM.T.h + 3 end
+    FakeController._banana_dual_hooked = nil
+    dual.hook_controller(FakeController)
+    assert_eq(FakeController:is_node_focusable({ T = { y = 25 } }), true, "gamepad focus reaches bottom-screen buttons")
+    assert_true(seen_focus_h > 32.0 and _G.G.ROOM.T.h == 11.5, "ROOM.T.h lifted for focus and restored")
+
     -- Test install_hooks + set_screen_positions + on_update
     _G.set_screen_positions = function() end
+    local pack_builder_card_w = nil
+    _G.create_UIBox_arcana_pack = function()
+        pack_builder_card_w = _G.G.CARD_W
+        _G.G.pack_cards = make_area(3 * _G.G.CARD_W, _G.G.CARD_H)
+        return {}
+    end
+    local seen_major = false
+    _G.G.FUNCS.overlay_menu = function(args) seen_major = args.config and args.config.major end
     dual.install_hooks()
+    _G.EventManager:update(0.016)
+    assert_true(seen_room_h > 32.0, "G.ROOM.T.h is the full surface while events run")
+    assert_eq(_G.G.ROOM.T.h, 11.5, "G.ROOM.T.h restored after events")
     _G.set_screen_positions()
-    assert_true(_G.G.jokers.T.y < geom.top_h_tiles, "jokers placed on top screen")
-    assert_true(_G.G.consumeables.T.y < geom.top_h_tiles, "consumeables placed on top screen")
+    assert_true(_G.G.jokers.T.y < 2, "jokers along the top of the top screen")
+    assert_true(_G.G.consumeables.T.y + _G.G.consumeables.T.h < geom.top_h_tiles, "consumeables on the top screen")
+    assert_true(_G.G.consumeables.T.y > geom.top_h_tiles * 0.5, "consumeables in the top screen's bottom row")
     assert_true(_G.G.play.T.y < geom.top_h_tiles, "play area placed on top screen")
+    assert_true(_G.G.deck.T.y + _G.G.deck.T.h < geom.top_h_tiles, "deck on the top screen, above the hinge")
     assert_true(_G.G.hand.T.y > geom.bot_y_tiles, "hand placed on bottom screen")
-    assert_eq(_G.G.hand.T.w, 16.2, "hand widened to 16.2 tiles on bottom screen")
-    assert_true(_G.G.deck.T.y > geom.bot_y_tiles, "deck placed on bottom screen")
+    assert_eq(_G.G.hand.T.w, 19.6, "hand across the bottom screen's width")
+    local cw = _G.G.CARD_W
+    assert_true(_G.G.jokers.T.w >= cw * (1 + 4 * 1.45) - 1e-6, "joker area wide enough for five enlarged Jokers")
+
+    -- Pack chooser built with scaled card size, its cards drawn to match
+    _G.G.STATE = _G.G.STATES.BUFFOON_PACK
+    _G.create_UIBox_arcana_pack()
+    assert_true(math.abs(pack_builder_card_w - cw * 1.6) < 1e-6, "pack chooser built at 1.6x card width")
+    assert_eq(_G.G.CARD_W, cw, "G.CARD_W restored after building the pack chooser")
+    local pc = { T = { scale = 0.95, h = 2.75 } }
+    _G.G.pack_cards.cards = { pc }
+    dual.on_update(0.016)
+    assert_true(math.abs(pc.T.scale - 0.95 * 1.6) < 1e-6, "pack cards drawn at 1.6x")
+    _G.G.pack_cards = nil
+    _G.G.STATE = _G.G.STATES.SELECTING_HAND
 
     -- Test popup hinge clamping & enlarged hand card scales & state UIBoxes
     local top_pop = make_node(5, 13.5, 4, 4.0) -- crosses hinge at 16.5
-    local bot_pop = make_node(5, 17.0, 4, 3.0) -- overlaps bar strip
+    local bot_pop = make_node(5, 17.0, 4, 3.0) -- overlaps the strip
     _G.G.I.POPUP = { top_pop, bot_pop }
     dual.on_update(0.016)
-    assert_eq(h1.T.scale, 1.24, "hand card enlarged to 1.24x in SELECTING_HAND")
+    assert_eq(h1.T.scale, 1.5, "hand card enlarged to 1.5x in SELECTING_HAND")
     assert_eq(p1.T.scale, 0.95, "play card restored to 0.95x on top screen")
-    assert_eq(_G.G.shop.alignment.major, _G.G.BANANA_BOTTOM_ATTACH, "shop anchored to bottom screen")
-    assert_eq(_G.G.blind_select.alignment.major, _G.G.BANANA_BOTTOM_ATTACH, "blind_select anchored to bottom screen")
+    assert_true(math.abs(j1.T.scale - 0.95 * 1.45) < 1e-6, "Jokers drawn enlarged on the dashboard")
+    assert_true(_G.G.shop.role.major ~= _G.G.hand, "shop re-anchored (role.major, not alignment.major)")
+    assert_eq(_G.G.shop.alignment.type, "tmi", "shop anchored by its top edge")
+    local shop_top = _G.G.shop.role.major.T.y + _G.G.shop.alignment.offset.y
+    assert_true(shop_top > geom.bot_y_tiles + 1.5 and shop_top < geom.bot_y_tiles + 8, "shop at rest sits on the bottom screen")
+    assert_eq(_G.G.shop.alignment.offset.y, -5.3, "shop keeps Balatro's rest offset (its slide-in still completes)")
+    local eval_top = _G.G.round_eval.role.major.T.y - 7.8
+    assert_true(eval_top > geom.bot_y_tiles, "cash out rests on the bottom screen at Balatro's -7.8 offset")
+    assert_true(_G.G.blind_select.role.major ~= _G.G.hand, "blind_select re-anchored to the bottom screen")
     assert_true(top_pop.T.y + top_pop.T.h < geom.top_h_tiles, "top popup clamped above hinge")
-    assert_true(bot_pop.T.y > geom.top_h_tiles + 1.5, "bottom popup clamped below contextual bar")
+    assert_true(bot_pop.T.y > geom.top_h_tiles + 1.0, "bottom popup clamped below the strip")
 
-    -- Test contextual top-card bar: quick RUN INFO tap, Joker select, reorder, sell, Consumable use
-    assert_eq(dual.handle_bar_tap(860, 800), true, "bar consumes RUN INFO tap")
-    assert_eq(run_info_called, true, "RUN INFO callback triggered from bar")
-    assert_eq(dual.handle_bar_tap(950, 800), true, "bar consumes OPTIONS tap")
-    assert_eq(options_called, true, "OPTIONS callback triggered from bar")
+    -- Touch strip: built in Balatro's UI from the inventory, rebuilt only when it changes
+    local function text_of(node, out)
+        out = out or {}
+        if node.config and type(node.config.text) == "string" then out[#out + 1] = node.config.text end
+        for _, n in ipairs(node.nodes or {}) do text_of(n, out) end
+        return out
+    end
+    local function find_button(node, kind)
+        if node.config and node.config.banana and node.config.banana.kind == kind then return node end
+        for _, n in ipairs(node.nodes or {}) do
+            local f = find_button(n, kind)
+            if f then return f end
+        end
+    end
+    local auto_mt
+    auto_mt = { __index = function(t, k) if k == nil then return nil end local v = setmetatable({ 1, 1, 1, 1 }, auto_mt); rawset(t, k, v); return v end }
+    _G.G.UIT = { ROOT = 0, R = 1, C = 2, T = 3, O = 4, B = 5 }
+    _G.G.C = setmetatable({}, auto_mt)
+    _G.localize = function(k)
+        if type(k) == "table" then return "ERROR" end
+        return ({ b_jokers = "Jokers", b_stat_consumables = "Consumables", b_sell = "Sell", b_use = "Use",
+            b_options = "Options", b_deck = "Deck", b_run_info_1 = "Run", b_run_info_2 = "Info" })[k] or "ERROR"
+    end
+    local built = {}
+    _G.UIBox = function(args)
+        local b = { definition = args.definition, config = args.config }
+        b.remove = function(self) self.REMOVED = true end
+        built[#built + 1] = b
+        return b
+    end
+    dual.on_update(0.016)
+    local strip = dual.get_strip()
+    assert_true(strip ~= nil, "touch strip built in a run")
+    assert_eq(strip.config.major, _G.G.BANANA_BOTTOM_PANEL, "strip anchored to the bottom screen")
+    assert_eq(strip.config.align, "tmi", "strip hangs inside the bottom screen's top edge")
+    local texts = table.concat(text_of(strip.definition), "|")
+    assert_true(not texts:find("ERROR"), "strip has no missing translations (" .. texts .. ")")
+    assert_true(texts:find("Joker") ~= nil and texts:find("Blueprint") ~= nil, "strip names the Jokers")
+    local n_before = dual.get_strip_rebuilds()
+    dual.on_update(0.016)
+    assert_eq(dual.get_strip_rebuilds(), n_before, "strip not rebuilt when nothing changed")
 
-    -- Select Joker 1 (leftmost pill)
-    assert_eq(dual.handle_bar_tap(45, 800), true, "select Joker 1 pill")
+    -- Quick actions, Joker select / reorder / sell, consumable use, through the strip's own handler
+    local function press(kind)
+        local btn = find_button(dual.get_strip().definition, kind)
+        assert_true(btn ~= nil, "strip shows a " .. kind .. " button")
+        if btn then _G.G.FUNCS.banana_strip({ config = btn.config }) end
+        dual.on_update(0.016)
+    end
+    press("run_info")
+    assert_eq(run_info_called, true, "Run Info from the strip")
+    press("options")
+    assert_eq(options_called, true, "Options from the strip")
+    assert_eq(dual.bar_action("select_joker", j1, 1), true, "select Joker 1")
     assert_eq(j1.highlighted, true, "Joker 1 highlighted on top screen")
-    -- Reorder Joker 1 right (>) -> now at index 2 (button spans 802..848)
-    assert_eq(dual.handle_bar_tap(825, 800), true, "tap move-right on Joker 1")
+    dual.on_update(0.016)
+    assert_true(dual.get_strip_rebuilds() > n_before, "strip rebuilt for the selection")
+    j1.area = _G.G.jokers
+    press("move_right")
     assert_eq(_G.G.jokers.cards[2], j1, "Joker 1 reordered to slot 2")
-    -- Sell Joker 1 (button spans 854..952)
-    assert_eq(dual.handle_bar_tap(900, 800), true, "tap SELL on Joker 1")
+    press("sell")
     assert_eq(sold_card, j1, "G.FUNCS.sell_card called with Joker 1")
-
-    -- Select Consumable 1 and tap USE (button spans 762..848)
-    assert_eq(dual.handle_bar_tap(220, 800), true, "select Consumable 1 pill")
+    dual.bar_action("deselect")
+    assert_eq(dual.bar_action("select_consumeable", c1, 1), true, "select Consumable 1")
     assert_eq(c1.highlighted, true, "Consumable 1 highlighted on top screen")
-    assert_eq(dual.handle_bar_tap(805, 800), true, "tap USE on Consumable 1")
+    dual.on_update(0.016)
+    press("use")
     assert_eq(used_card, c1, "G.FUNCS.use_card called with Consumable 1")
+
+    -- Overlays open on the touch screen
+    _G.G.FUNCS.overlay_menu({ definition = {} })
+    assert_eq(seen_major, _G.G.BANANA_BOTTOM_ATTACH, "overlays anchored to the bottom screen")
+    assert_eq(dual.bar_action("nonsense"), false, "unknown strip action refused")
+
+    _G.UIBox = nil
+    _G.localize = nil
+    _G.EventManager = nil
+    _G.create_UIBox_arcana_pack = nil
 
     -- Restore globals cleanly
     _G.G = nil

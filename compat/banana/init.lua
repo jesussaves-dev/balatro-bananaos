@@ -10,6 +10,7 @@ local display = require("banana.display")
 local input   = require("banana.input")
 local dual    = require("banana.dual")
 local diag    = require("banana.diag")
+local tour    = require("banana.tour")
 
 local M = {
     VERSION = "0.2.0",
@@ -56,7 +57,7 @@ local function configure_from_env()
     dual.configure({
         half_res_bg = env_bool("BANANA_HALF_RES_BG", true),
         bypass_crt_when_off = env_bool("BANANA_BYPASS_CRT", true),
-        hand_card_scale = tonumber(os.getenv("BANANA_HAND_SCALE")) or 1.24,
+        hand_card_scale = tonumber(os.getenv("BANANA_HAND_SCALE")) or 1.5,
     })
 
     local is_handheld = (board == "rgds-plus" or board == "rgds")
@@ -115,6 +116,7 @@ function M.on_main()
                 log_path = os.getenv("BANANA_DIAG_LOG"),
                 csv_path = os.getenv("BANANA_DIAG_CSV"),
             })
+            tour.init()
             return res
         end
     end
@@ -129,6 +131,7 @@ function M.on_main()
             dual.on_update(dt)
             memory.on_update(_G.G)
             diag.on_update(dt)
+            tour.on_update(dt)
             return res
         end
     end

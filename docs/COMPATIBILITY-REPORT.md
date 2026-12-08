@@ -145,13 +145,14 @@ Developed on a separate branch (`feat/dual-screen`) preserving the stable single
   - Overrides `main.lua:325`'s portrait clamp (`if w/h < 1 then h = w/1 end`) and lifts `Controller:get_cursor_collision()`'s Y-bounds cull from `11.5` to `33.0` tiles so all native animations, card physics, particles, D-pad focus, and touchscreen hit-testing work seamlessly across the physical hinge (`y = 16.5` tiles / `768 px`).
   - **Top Screen (`y = 0..768 px`, tiles `0.0..16.5`) — Inventory & Scoring:**
     - `G.HUD` + `G.HUD_blind` (Blind requirement, Round Score, Chips × Mult scoring animations, Hands, Discards, Money `$`, Ante, Round, Run Info, Options) centered in the top-left column (`G.ROOM_ATTACH`).
-    - `G.jokers` (`x=4.55, y=0.55`) & `G.consumeables` (`x=14.85, y=0.55`) across the top-right row.
-    - `G.play` (`y=6.2`) centered below Jokers and beside Chips × Mult so played hands fly up across the hinge for scoring.
-    - `G.HUD_tags` on top-screen bottom-right; contextual card descriptions (`h_popup`) clamped strictly above the hinge (`y < 16.25`).
+    - `G.jokers` across the top row (`y=0.55`, centred between the HUD column and the right edge), drawn at `1.45x` so Joker art reads at handheld distance; `G.consumeables` (`1.2x`) and `G.deck` along the top screen's bottom-right corner; the discard pile is offscreen (vanilla never shows it during play).
+    - `G.play` (`y=6.3`) centred below Jokers and beside Chips × Mult so played hands fly up across the hinge for scoring.
+    - `G.HUD_tags` on top-screen bottom-right; card descriptions (`h_popup`) open below Jokers and above consumables and hand cards, offset by the card's drawn scale, so no popup crosses the hinge.
     - Main Menu: `G.SPLASH_LOGO` + `G.title_top` centered on the top screen.
   - **Bottom Touchscreen (`y = 768..1536 px`, tiles `16.5..33.0`) — Gameplay & Touch Controls:**
-    - **Contextual Top-Card Control Strip (`y = 774..838 px`):** Zero-allocation interactive bar along the top edge of the bottom touchscreen giving single-touchscreen RG DS Plus users direct touch selection of every top-screen Joker & Consumable plus contextual `[<]` / `[>]` reorder, `[USE]` (validating `can_use_consumeable()` for hand card targeting), `[SELL $X]`, `[X]` deselect, and quick `[RUN INFO]` / `[OPTIONS]` pills.
-    - **Enlarged Playing Hand (`G.hand`):** Widened to `16.2` tiles across the bottom screen with cards scaled to `1.24x` (vs `0.95x` default, `+30.5%` linear / `+70%` area) for readability and comfortable touch selection/drag-reordering, automatically returning to `0.95x` when played to `G.play` or fanned in Tarot/Spectral booster packs. `G.deck` sits beside the hand (`x=17.35`).
+    - **Top-Card Strip:** a bar just below the hinge drawn as a vanilla UIBox (rounded panels, Balatro's fonts and colours, `b_jokers` / `b_stat_consumables` labels with counts) giving touch selection of every top-screen Joker and consumable, then contextual `<` / `>` reorder, `USE` (checked with `can_use_consumeable()`), `SELL $X`, deselect, and `RUN INFO` / `OPTIONS`. It is rebuilt only when its contents change.
+    - **Enlarged Playing Hand (`G.hand`):** `19.6` tiles wide across the bottom screen with cards drawn at `1.5x` (`BANANA_HAND_SCALE`, vanilla `0.95x`), returning to `0.95x` when played to `G.play`, `1.19x` in hand-fanning packs (Arcana/Spectral/Celestial).
+    - **Booster Packs:** pack cards are built at `1.6x` vanilla size (`G.CARD_W`/`G.CARD_H` scaled only while the pack UI is created) on the bottom screen.
     - **Action & State Interfaces:** `G.buttons` (Play Hand / Sort / Discard), `G.shop`, `G.blind_select`, `G.round_eval`, `G.booster_pack` (with fanned hand above it), `G.MAIN_MENU_UI`, `G.PROFILE_BUTTON`, and all `G.OVERLAY_MENU` modals (Options, Run Info, Collection, Deck View, New Run, Game Over) are anchored to `G.BANANA_BOTTOM_ATTACH` on the bottom touchscreen.
   - **Touchscreen Input Bridge:** Supports both SDL2 synthesized mouse-from-touch (`love.mousepressed` with `touch=true`) and raw `love.touch.getTouches()` fallback in case `SDL_VIDEODRIVER=offscreen` delivers `SDL_FINGER*` without mouse synthesis, using BananaOS's `BP_MapTouch` bottom-panel mapping (`y ∈ [768, 1536]`).
 
@@ -170,6 +171,9 @@ Developed on a separate branch (`feat/dual-screen`) preserving the stable single
 | **D1: 25 s Dual Optimized (RG DS Plus)** | `1024x1536`, `half_res_bg=1`, `bypass_crt=1`, `BANANA_RUMBLE=off` | **PASS** | Mean **44.5 FPS** (36–50 — **3.0× speedup**), `MemAvailable` 406–423 MiB, `Shmem` 116–123 MiB, `tex` **43.3 MiB** (`-8.5 MiB`), `audio_sources` 6–11. |
 | **D3: 120 s Extended Dual Soak (RG DS Plus)** | `1024x1536`, optimized, `BANANA_RUMBLE=off`, seeded `BANANA1` | **PASS** | **124 s wall / 120.01 s gameplay**, exit `0`, **29 actions / 11 hands / 3 runs / 0 errors / 0 freezes**. Mean **44.4 FPS** (median 45.0), `MemAvailable` flat **396–414 MiB**, `Shmem` **116–123 MiB**, `VmRSS` **276–283 MiB**, `tex` flat **43.3 MiB**, `audio_sources` 5–12. Zero CRTC/Panfrost/OOM errors; `banana-ui` restored in **53 ms (0 retries)**. |
 | **D4: 15 s Single-Screen Fallback (RG DS Plus)** | `BANANA_DISPLAY_MODE=single`, `1024x768`, `kmsdrm` | **PASS** | Exit `0`, 5 actions / 1 hand / 0 errors, mean **27.2 FPS**, `MemAvailable` 411–428 MiB, `audio_sources` 6–11, `banana-ui` restored in **53 ms**. |
+| **V1: Visual tour, layout redesign (RG DS Plus)** | `tools/visual-tour.sh`-equivalent run on the device, dual, seeded `BANANA1` | **PASS** | 20/20 states captured (`out/visual/device/`), exit `0`, 0 errors: menu, blind select, hand, scoring, round eval, shop, Arcana/Buffoon/Standard packs, selected Joker/consumable, options, run info, deck view, game over. |
+| **V2: Interleaved A/B soak, layout redesign (RG DS Plus)** | 4 × 120 s, baseline `dff8f3e` and new build alternated (base, new, base, new), same save dir, seed and device state | **PASS (−1.2 FPS)** | Baseline **42.4 / 42.7** mean (median 43–44); new **41.4 / 41.3** mean (median 42), min 32–33 for both. The gap is in `SELECTING_HAND` (43.3 → 41.4), where the larger hand and Joker cards add fill; shop and round eval equal. 0 errors, clean quits. The same-day baseline is below D3's 44.4, so device state accounts for part of the distance to 44. |
+| **Unit tests (host)** | `luajit tests/test_compat.lua` | **PASS** | **115/115**, including the new layout, popup clamps, strip, pack scaling and `ROOM.T.h` lifts. |
 
 ### 9.4 Remaining Limitations & Pending Manual Hardware Confirmation
 - **Pending manual human confirmation on RG DS Plus:**
@@ -180,4 +184,13 @@ Developed on a separate branch (`feat/dual-screen`) preserving the stable single
 - **Known Limitations:**
   - `BANANA_RUMBLE` remains `off` pending the upstream/BananaOS kernel fix for `rocknix-singleadc-joypad.c:989`.
   - Original 2-stick RG DS (which has two touchscreens) is not hardware-tested here; `dual.lua` targets the single-touchscreen RG DS Plus bottom panel (`BP_MapTouch`).
-  - Minor spacing/alignment refinements in Shop, Booster Packs, or `OVERLAY_MENU` may be tuned after manual visual inspection.
+  - Cards drawn larger than vanilla (hand `1.5x`, Jokers `1.45x`, packs `1.6x`) keep vanilla's collision box: `Card.T.scale` only scales the drawing, so a tap on the outer rim of a card misses it. Pack cards are built larger (real `T.w`/`T.h`), so they don't have this.
+  - The shop, blind select and round eval panels keep vanilla's empty lower extension, which on the taller bottom screen ends below the visible area.
+  - In the Standard pack the hand is not shown (vanilla behaviour).
+  - About 1.2 FPS below the baseline in hand selection (V2); not removed without giving up the larger cards.
+
+### 9.5 Layout Redesign: Screenshots
+`tools/visual-tour.sh <out> [dual|single]` drives a seeded run through every state (`BANANA_TOUR`, `compat/banana/tour.lua`, inert otherwise) and writes one PNG per state; the same tour ran on the device.
+- Before (dual, `dff8f3e`): `out/visual/before/`; after: `out/visual/after/`; on the RG DS Plus: `out/visual/device/`.
+- Single-screen fallback before/after: `out/visual/single-before/`, `out/visual/single-after/`, which match: the redesign only acts in dual mode.
+- Fixed along the way: booster packs on the bottom screen never got their cards (vanilla culls events and focus below `G.ROOM.T.h = 11.5`; `dual.with_tall_room` lifts it during `EventManager.update`, `process_registry` and `is_node_focusable`), the strip drew above the hinge with `ERROR` labels, and consumable popups crossed the hinge.

@@ -31,7 +31,7 @@ local cfg = {
     enabled = false,
     half_res_bg = true,      -- Render swirling background shader at 512x768 (4x fewer frag invocations)
     bypass_crt_when_off = true, -- Skip redundant 1024x1536 CRT shader pass when CRT == 0 & bloom <= 1
-    hand_card_scale = 1.24,  -- Enlarged playing hand card scale (default Balatro is 0.95 -> +30.5% linear)
+    hand_card_scale = 1.5,   -- Enlarged playing hand card scale (default Balatro is 0.95 -> +58% linear)
     default_card_scale = 0.95,
 }
 
@@ -48,23 +48,16 @@ local geom = {
 }
 
 -- Reusable scratch state (zero per-frame allocations)
-local bar_buttons = {}
-local bar_button_count = 0
-local bar_rect = { x = 0, y = 772, w = 1024, h = 68 }
 local bg_canvas = nil
 local bg_canvas_w = 0
 local bg_canvas_h = 0
-local card_action_arg = { config = { ref_table = nil } }
-
 -- Touch bridge state (handles both SDL mouse-synthesized touch and raw love.touch)
 local touch_state = {
     active_id = nil,
     x = 0,
     y = 0,
     mouse_touch_seen = false,
-    bar_captured = false,
     total_presses = 0,
-    total_bar_taps = 0,
 }
 
 -- Cached state for hooks
@@ -78,7 +71,7 @@ function M.configure(opts)
     cfg.enabled = (l.mode == "dual")
     if opts.half_res_bg ~= nil then cfg.half_res_bg = not not opts.half_res_bg end
     if opts.bypass_crt_when_off ~= nil then cfg.bypass_crt_when_off = not not opts.bypass_crt_when_off end
-    if opts.hand_card_scale then cfg.hand_card_scale = tonumber(opts.hand_card_scale) or 1.24 end
+    if opts.hand_card_scale then cfg.hand_card_scale = tonumber(opts.hand_card_scale) or 1.5 end
 end
 
 function M.is_enabled()
@@ -95,7 +88,7 @@ function M.get_stats()
         half_res_bg = cfg.half_res_bg,
         bypass_crt_when_off = cfg.bypass_crt_when_off,
         touch_presses = touch_state.total_presses,
-        bar_taps = touch_state.total_bar_taps,
+        strip_rebuilds = M.get_strip_rebuilds and M.get_strip_rebuilds() or 0,
     }
 end
 
@@ -109,19 +102,21 @@ local function update_geometry(w, h, px_per_tile)
     geom.bot_y_tiles = geom.top_h_tiles
     geom.bot_h_tiles = (h - geom.panel_h_px) / px_per_tile
     geom.total_h_tiles = h / px_per_tile
-
-    -- Contextual top-card bar sits at the very top of the bottom touchscreen
-    bar_rect.x = 12
-    bar_rect.y = geom.panel_h_px + 6
-    bar_rect.w = w - 24
-    bar_rect.h = 64
 end
 
 -- Create or update the virtual bottom-screen center anchor (G.BANANA_BOTTOM_ATTACH)
 local function sync_bottom_attach(G)
     if not G or not G.ROOM or not _G.Moveable then return end
+    -- The whole bottom screen, for things placed against its edges (touch strip, profile button, main menu)
+    if not G.BANANA_BOTTOM_PANEL or G.BANANA_BOTTOM_PANEL.REMOVED then
+        G.BANANA_BOTTOM_PANEL = _G.Moveable(0, geom.bot_y_tiles, G.TILE_W, geom.bot_h_tiles)
+    end
+    local bp = G.BANANA_BOTTOM_PANEL
+    bp.container = G.ROOM
+    bp.T.x, bp.T.y, bp.T.w, bp.T.h = 0, geom.bot_y_tiles, G.TILE_W, geom.bot_h_tiles
+    if bp.VT then bp.VT.x, bp.VT.y, bp.VT.w, bp.VT.h = bp.T.x, bp.T.y, bp.T.w, bp.T.h end
     local attach_y = geom.bot_y_tiles + (geom.bot_h_tiles - G.TILE_H) * 0.5
-    if not G.BANANA_BOTTOM_ATTACH then
+    if not G.BANANA_BOTTOM_ATTACH or G.BANANA_BOTTOM_ATTACH.REMOVED then
         G.BANANA_BOTTOM_ATTACH = _G.Moveable(0, attach_y, G.TILE_W, G.TILE_H)
         G.BANANA_BOTTOM_ATTACH.container = G.ROOM
     else
@@ -202,52 +197,159 @@ local function is_any_pack_state(G)
         or st == S.STANDARD_PACK or st == S.BUFFOON_PACK or st == S.SMODS_BOOSTER_OPENED
 end
 
--- Dual-screen positions for all CardAreas
+-- Layout constants, in tiles, tuned on rendered screenshots of every state (tools/visual-tour.sh).
+local L = {
+    -- Top screen: inventory and scoring
+    jokers_y = 0.55,
+    joker_k = 1.45,            -- Jokers drawn 1.45x on the dashboard (the top screen has the room for them)
+    consumeable_k = 1.2,       -- consumables, in the top screen's bottom row beside the deck
+    play_y = 6.3,
+    deck_bottom_gap = 0.7,     -- deck sits in the top screen's bottom-right corner, above the hinge
+    -- Bottom screen: the touch strip, the hand, its buttons, and the panels that rise from below
+    bar_gap = 0.12,            -- strip's top edge below the hinge
+    hand_y = 4.6,              -- hand's top below the hinge while choosing cards
+    hand_pack_y = 7.6,         -- Tarot/Spectral/Planet packs fan the hand 1.8 card heights above G.hand.T.y
+    hand_pack_k = 1.25,        -- the fanned hand's size in those packs
+    hand_away_y = 18.5,        -- hand parked below the bottom screen in the shop, blind select and cash out
+    shop_top = 3.4,            -- top edges below the hinge: the shop and blind select sit in the middle of the
+    blind_top = 3.0,           -- screen (their panels run on past its bottom, as on a single screen)
+    eval_top = 2.0,            -- cash out grows downwards row by row, so it starts higher
+    pack_k = 1.6,              -- booster pack cards drawn 1.6x
+    pack_top = 4.2,            -- booster pack chooser
+    pack_top_with_hand = 6.5,  -- booster pack chooser below the fanned hand
+    buttons_scale = 1.75,      -- Play Hand / Sort / Discard enlarged for the thumb
+    buttons_gap = 0.7,
+}
+
+-- Rest offsets Balatro gives each panel once it has slid in (game.lua update_shop, update_round_eval,
+-- booster packs). The panels are re-anchored to a proxy placed so that this rest offset lands where the dual
+-- layout wants it: Balatro keeps animating the offset (slide in from below, slide out) and keeps waiting on
+-- it (update_round_eval only evaluates the round once offset.y == -7.8), and both still work.
+local REST = { shop = -5.3, round_eval = -7.8, booster_pack = -2.2 }
+
+local proxies = {}
+
+local function live(m)
+    return m and not m.REMOVED
+end
+
+local function get_proxy(G, key)
+    local p = proxies[key]
+    if not live(p) then
+        p = _G.Moveable(0, 0, G.TILE_W, 0)
+        proxies[key] = p
+    end
+    p.container = G.ROOM
+    return p
+end
+
+-- Re-anchor a Balatro UIBox to a proxy so that, at its rest offset, its top edge sits at top_y (tiles).
+-- Uses set_alignment (which sets role.major); writing alignment.major alone moves nothing.
+local function place_panel(G, box, key, rest, top_y)
+    if not live(box) or not box.alignment then return end
+    if rest == nil then
+        if box._banana_rest == nil then box._banana_rest = box.alignment.offset.y end
+        rest = box._banana_rest
+    end
+    local p = get_proxy(G, key)
+    p.T.x, p.T.w, p.T.h = 0, G.TILE_W, 0
+    p.T.y = top_y - rest
+    p.VT.x, p.VT.y, p.VT.w, p.VT.h = p.T.x, p.T.y, p.T.w, p.T.h
+    if box.role.major ~= p or box.alignment.type ~= "tmi" then
+        box:set_alignment({ major = p, type = "tmi", bond = "Weak" })
+        box.alignment.offset.x = 0
+        box.alignment.prev_type = nil
+        box.alignment.prev_offset = box.alignment.prev_offset or {}
+        box.alignment.prev_offset.y = nil
+    end
+end
+
+-- Re-anchor a UIBox with a fixed alignment type and offset to a given major (main menu, profile, overlays).
+local function anchor_box(box, major, atype, ox, oy)
+    if not live(box) or not box.alignment or not major then return end
+    if box.role.major ~= major or box.alignment.type ~= atype then
+        box:set_alignment({ major = major, type = atype, bond = "Weak", offset = { x = ox, y = oy } })
+        box.alignment.prev_type = nil
+    end
+end
+
+-- Multiply the sizes in a UI definition tree (button rows built for a 11.5-tile room get a 16.5-tile screen).
+local SCALE_KEYS = { "minw", "minh", "maxw", "maxh", "padding" }
+local function scale_def(node, k)
+    if type(node) ~= "table" then return node end
+    local c = node.config
+    if c then
+        for i = 1, #SCALE_KEYS do
+            local key = SCALE_KEYS[i]
+            if type(c[key]) == "number" then c[key] = c[key] * k end
+        end
+        if node.n == (_G.G and _G.G.UIT and _G.G.UIT.T) and type(c.scale) == "number" then c.scale = c.scale * k end
+    end
+    if node.nodes then
+        for i = 1, #node.nodes do scale_def(node.nodes[i], k) end
+    end
+    return node
+end
+M._scale_def = scale_def
+
 local function apply_screen_positions(G)
     if not G then return end
     sync_bottom_attach(G)
 
     if G.STAGE == G.STAGES.RUN then
-        -- TOP SCREEN: Jokers, Consumables, Scoring Playfield
+        -- TOP SCREEN: Jokers and consumables along the top, the scoring row in the middle, the deck bottom-right
+        -- Cards are drawn at k times their size (T.scale, about their centre) while CardArea:align_cards spaces
+        -- them by (T.w - card_w): the areas are widened so that five Jokers / two consumables at k don't overlap,
+        -- and placed by their drawn edges.
+        local right_x, right_w = 4.55, G.TILE_W + 0.9 - 4.55
+        local cw = G.CARD_W or 2.05
         if G.jokers then
-            G.jokers.T.x = 4.55
-            G.jokers.T.y = 0.55
+            local k = L.joker_k
+            G.jokers.T.w = cw * (1 + 4 * k)
+            G.jokers.T.h = (G.CARD_H or 2.8) * k
+            local vis_w = G.jokers.T.w + cw * (k - 1)
+            G.jokers.T.x = right_x + (right_w - vis_w) * 0.5 + cw * (k - 1) * 0.5
+            G.jokers.T.y = L.jokers_y
             G.jokers:hard_set_VT()
         end
-        if G.consumeables and G.jokers then
-            G.consumeables.T.x = G.jokers.T.x + G.jokers.T.w + 0.25
-            G.consumeables.T.y = 0.55
+        if G.consumeables and G.deck then
+            local k = L.consumeable_k
+            G.consumeables.T.w = cw * (1 + k) + 0.2
+            G.consumeables.T.h = (G.CARD_H or 2.8) * k
+            local deck_x = G.TILE_W - G.deck.T.w - 0.15
+            G.consumeables.T.x = deck_x - 0.6 - G.consumeables.T.w - cw * (k - 1) * 0.5
+            G.consumeables.T.y = geom.top_h_tiles - G.consumeables.T.h - L.deck_bottom_gap
             G.consumeables:hard_set_VT()
         end
-        if G.play and G.jokers then
+        if G.play then
             local right_area_x = 4.55
             local right_area_w = G.TILE_W - right_area_x
             G.play.T.x = right_area_x + (right_area_w - G.play.T.w) * 0.5
-            G.play.T.y = 6.2
+            G.play.T.y = L.play_y
             G.play:hard_set_VT()
-        end
-        if G.discard then
-            G.discard.T.x = G.TILE_W + 6.0
-            G.discard.T.y = 6.2
-            G.discard:hard_set_VT()
-        end
-
-        -- BOTTOM SCREEN: Enlarged Playing Hand (full width) & Deck
-        if G.hand then
-            G.hand.T.w = 16.2
-            G.hand.T.x = 0.35
-            G.hand.T.y = geom.bot_y_tiles + 10.0
-            G.hand:hard_set_VT()
         end
         if G.deck then
             G.deck.T.x = G.TILE_W - G.deck.T.w - 0.15
-            G.deck.T.y = geom.bot_y_tiles + 7.2
+            G.deck.T.y = geom.top_h_tiles - G.deck.T.h - L.deck_bottom_gap
             G.deck:hard_set_VT()
+        end
+        if G.discard then
+            G.discard.T.x = G.TILE_W + 6.0
+            G.discard.T.y = L.play_y
+            G.discard:hard_set_VT()
+        end
+
+        -- BOTTOM SCREEN: the hand across the whole width (the deck moved up, so nothing shares its row)
+        if G.hand then
+            G.hand.T.w = G.TILE_W - 0.4
+            G.hand.T.x = 0.2
+            G.hand.T.y = geom.bot_y_tiles + L.hand_away_y
+            G.hand:hard_set_VT()
         end
     elseif G.STAGE == G.STAGES.MAIN_MENU then
         if G.title_top then
             G.title_top.T.x = G.TILE_W * 0.5 - G.title_top.T.w * 0.5
-            G.title_top.T.y = geom.top_h_tiles * 0.5 - G.title_top.T.h * 0.5 - 0.8
+            G.title_top.T.y = geom.top_h_tiles * 0.5 - G.title_top.T.h * 0.5
             G.title_top:hard_set_VT()
         end
     end
@@ -257,24 +359,28 @@ end
 local function desired_hand_y(G)
     local st = G.STATE
     local S = G.STATES
-    if not G.deck_preview and (st == S.SELECTING_HAND or st == S.DRAW_TO_HAND or st == S.HAND_PLAYED or st == S.PLAY_TAROT) then
-        -- Spacious center of bottom touchscreen: bar at 16.6..18.1, hand at 22.4..25.6, buttons at 27.6..31.8
-        return geom.bot_y_tiles + 6.1
+    if not G.deck_preview and (st == S.SELECTING_HAND or st == S.DRAW_TO_HAND or st == S.HAND_PLAYED
+        or st == S.PLAY_TAROT or st == S.NEW_ROUND) then
+        return geom.bot_y_tiles + L.hand_y
     elseif is_hand_pack_state(G) then
-        -- cardarea.lua:444 fans hand cards to G.hand.T.y - 1.8*card.T.h (~4.95 tiles above G.hand.T.y)
-        -- Setting hand.T.y = bot_y + 10.2 puts fanned cards at bot_y + 5.25 (cleanly below bar, above booster pack)
-        return geom.bot_y_tiles + 10.2
+        -- cardarea.lua fans hand cards to G.hand.T.y - 1.8*card.T.h, i.e. about 5 tiles above G.hand.T.y
+        return geom.bot_y_tiles + L.hand_pack_y
     else
-        -- Tucked near bottom during SHOP / BLIND_SELECT / ROUND_EVAL / deck_preview
-        return geom.bot_y_tiles + 12.6
+        return geom.bot_y_tiles + L.hand_away_y
     end
 end
 
 -- Update enlarged hand card scales cleanly (zero allocations)
 local function sync_hand_card_scales(G)
     if not G or not G.hand or not G.hand.cards then return end
-    local enlarge = (not is_any_pack_state(G)) and (not G.deck_preview)
-    local target_scale = enlarge and cfg.hand_card_scale or cfg.default_card_scale
+    local target_scale = cfg.default_card_scale
+    if G.deck_preview then
+        target_scale = cfg.default_card_scale
+    elseif is_hand_pack_state(G) then
+        target_scale = cfg.default_card_scale * L.hand_pack_k
+    elseif not is_any_pack_state(G) then
+        target_scale = cfg.hand_card_scale
+    end
     local cards = G.hand.cards
     for i = 1, #cards do
         local c = cards[i]
@@ -282,7 +388,23 @@ local function sync_hand_card_scales(G)
             c.T.scale = target_scale
         end
     end
-    -- Restore standard scale on cards that moved to G.play or G.discard
+    local function scale_area(area, k)
+        if not area or not area.cards then return end
+        local want = cfg.default_card_scale * k
+        local cs = area.cards
+        for i = 1, #cs do
+            local c = cs[i]
+            if c and c.T and c.T.scale ~= want then c.T.scale = want end
+        end
+    end
+    if G.STAGE == G.STAGES.RUN then
+        scale_area(G.jokers, L.joker_k)
+        scale_area(G.consumeables, L.consumeable_k)
+        if G.pack_cards and not G.pack_cards.REMOVED and G.pack_cards._banana_k then
+            scale_area(G.pack_cards, G.pack_cards._banana_k)
+        end
+    end
+    -- Restore standard scale on cards that moved to G.play
     if G.play and G.play.cards then
         local pcards = G.play.cards
         for i = 1, #pcards do
@@ -294,167 +416,34 @@ local function sync_hand_card_scales(G)
     end
 end
 
--- Keep all state UIBoxes, menus, overlays, and background cleanly positioned across the two panels
-local function sync_state_uiboxes(G)
-    if not G then return end
-    sync_bottom_attach(G)
-
-    -- Expand background shader sprite to cover both stacked panels (33 tiles tall)
-    if G.SPLASH_BACK and G.SPLASH_BACK.T then
-        if G.SPLASH_BACK.T.h < 50 then
-            G.SPLASH_BACK.T.w = G.TILE_W + 60
-            G.SPLASH_BACK.T.h = 58
-            G.SPLASH_BACK:set_alignment({
-                major = G.ROOM,
-                type = "cm",
-                bond = "Strong",
-                offset = { x = 0, y = geom.top_h_tiles * 0.5 },
-            })
-        end
-    end
-
-    -- Main menu controls on bottom touchscreen; logo stays on top screen
-    if G.MAIN_MENU_UI and G.BANANA_BOTTOM_ATTACH and G.MAIN_MENU_UI.alignment then
-        if G.MAIN_MENU_UI.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.MAIN_MENU_UI.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.MAIN_MENU_UI.alignment.type = "cm"
-            G.MAIN_MENU_UI.alignment.offset.x = 0
-            G.MAIN_MENU_UI.alignment.offset.y = 0
-            G.MAIN_MENU_UI:recalculate()
-        end
-    end
-    if G.PROFILE_BUTTON and G.BANANA_BOTTOM_ATTACH and G.PROFILE_BUTTON.alignment then
-        if G.PROFILE_BUTTON.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.PROFILE_BUTTON.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.PROFILE_BUTTON.alignment.type = "bli"
-            G.PROFILE_BUTTON.alignment.offset.x = 0
-            G.PROFILE_BUTTON.alignment.offset.y = 0.8
-            G.PROFILE_BUTTON:recalculate()
-        end
-    end
-
-    -- All overlays (Options, Run Info, Collection, Deck View, New Run, Game Over) on bottom touchscreen
-    if G.OVERLAY_MENU and G.BANANA_BOTTOM_ATTACH and G.OVERLAY_MENU.alignment then
-        if G.OVERLAY_MENU.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.OVERLAY_MENU.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.OVERLAY_MENU.alignment.type = "cm"
-            G.OVERLAY_MENU:recalculate()
-        end
-    end
-
-    -- G.buttons (Play Hand / Sort / Discard) centered below enlarged hand on bottom touchscreen
-    if G.buttons and G.buttons.alignment and G.hand then
-        G.buttons.alignment.offset.x = (G.TILE_W * 0.5) - (G.hand.T.x + G.hand.T.w * 0.5)
-        G.buttons.alignment.offset.y = 0.95
-    end
-
-    -- G.shop centered on bottom touchscreen (below contextual Joker/Consumable bar)
-    if G.shop and G.shop.alignment and G.BANANA_BOTTOM_ATTACH then
-        if G.shop.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.shop.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.shop.alignment.type = "cm"
-            G.shop.alignment.offset.x = 0
-            G.shop.alignment.offset.y = 0.9
-        elseif G.shop.alignment.offset.y < 0 then
-            -- Override Balatro's -5.3 ease target (which assumed G.hand major)
-            G.shop.alignment.offset.y = 0.9
-            G.shop.alignment.offset.x = 0
-        end
-    end
-
-    -- G.blind_select centered on bottom touchscreen
-    if G.blind_select and G.blind_select.alignment and G.BANANA_BOTTOM_ATTACH then
-        if G.blind_select.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.blind_select.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.blind_select.alignment.type = "cm"
-            G.blind_select.alignment.offset.x = 0
-            G.blind_select.alignment.offset.y = 0.7
-        elseif math.abs(G.blind_select.alignment.offset.y - 0.7) > 0.1 and G.blind_select.alignment.offset.y < 15 then
-            G.blind_select.alignment.offset.y = 0.7
-            G.blind_select.alignment.offset.x = 0
-        end
-    end
-
-    -- G.round_eval (Cash Out) centered on bottom touchscreen
-    if G.round_eval and G.round_eval.alignment and G.BANANA_BOTTOM_ATTACH then
-        if G.round_eval.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.round_eval.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.round_eval.alignment.type = "cm"
-            G.round_eval.alignment.offset.x = 0
-            G.round_eval.alignment.offset.y = 0.6
-        elseif G.round_eval.alignment.offset.y < 0 then
-            G.round_eval.alignment.offset.y = 0.6
-            G.round_eval.alignment.offset.x = 0
-        end
-    end
-
-    -- G.booster_pack on bottom touchscreen (lower half when hand is fanned above it)
-    if G.booster_pack and G.booster_pack.alignment and G.BANANA_BOTTOM_ATTACH then
-        local pack_y_off = is_hand_pack_state(G) and 2.5 or 0.7
-        if G.booster_pack.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.booster_pack.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.booster_pack.alignment.type = "cm"
-            G.booster_pack.alignment.offset.x = 0
-            G.booster_pack.alignment.offset.y = pack_y_off
-        elseif G.booster_pack.alignment.offset.y < 0 then
-            G.booster_pack.alignment.offset.y = pack_y_off
-            G.booster_pack.alignment.offset.x = 0
-        end
-    end
-
-    -- Deck preview above hand on bottom touchscreen (keep below contextual bar)
-    if G.deck_preview and G.deck_preview.alignment and G.BANANA_BOTTOM_ATTACH then
-        if G.deck_preview.alignment.major ~= G.BANANA_BOTTOM_ATTACH then
-            G.deck_preview.alignment.major = G.BANANA_BOTTOM_ATTACH
-            G.deck_preview.alignment.type = "cm"
-            G.deck_preview.alignment.offset.x = 0
-            G.deck_preview.alignment.offset.y = 0.5
-        end
-    end
-
-    -- Keep G.HUD_tags cleanly on the bottom-right of the TOP screen
-    if G.HUD_tags and G.HUD_tags[1] and G.HUD_tags[1].alignment then
-        G.HUD_tags[1].alignment.major = G.ROOM_ATTACH
+-- Draw a UIBox clipped to the top screen (the HUD sidebar is built to run off the bottom of a single screen;
+-- here that would put its empty lower half on the bottom screen, so it ends flush at the hinge).
+local function clip_to_top(box)
+    if not live(box) or box._banana_clipped then return end
+    box._banana_clipped = true
+    local orig = box.draw
+    box.draw = function(self, ...)
+        local sx, sy, sw, sh = love.graphics.getScissor()
+        love.graphics.intersectScissor(0, 0, geom.total_w_px, geom.panel_h_px)
+        orig(self, ...)
+        if sx then love.graphics.setScissor(sx, sy, sw, sh) else love.graphics.setScissor() end
     end
 end
 
--- Clamp any active popup (h_popup) so it never gets sliced across the physical hinge (y = 16.5)
-local function clamp_popups_to_panel(G)
-    if not G or not G.I or not G.I.POPUP then return end
-    local hinge = geom.top_h_tiles
-    local margin = 0.25
-    for _, pop in pairs(G.I.POPUP) do
-        if pop and pop.T and pop.VT then
-            local cy = pop.T.y + pop.T.h * 0.5
-            local top_y = pop.T.y
-            local bot_y = pop.T.y + pop.T.h
-            if cy < hinge then
-                -- Belongs on TOP panel: keep inside [0.2, hinge - margin]
-                if bot_y > hinge - margin then
-                    pop.T.y = hinge - margin - pop.T.h
-                    pop.VT.y = pop.T.y
-                end
-                if pop.T.y < margin then
-                    pop.T.y = margin
-                    pop.VT.y = pop.T.y
-                end
-            else
-                -- Belongs on BOTTOM panel: keep inside [hinge + 1.5, total_h - margin]
-                local min_bot = hinge + 1.55
-                if top_y < min_bot then
-                    pop.T.y = min_bot
-                    pop.VT.y = pop.T.y
-                end
-                if pop.T.y + pop.T.h > geom.total_h_tiles - margin then
-                    pop.T.y = geom.total_h_tiles - margin - pop.T.h
-                    pop.VT.y = pop.T.y
-                end
-            end
-        end
-    end
-end
+-------------------------------------------------------------------------------------------------------------
+-- Touch strip: Jokers and consumables live on the top screen, which has no touch panel. The strip at the top of
+-- the bottom screen lists them (coloured by rarity and card set, as Balatro colours them) and offers what the
+-- game would offer on the card itself: move, use, sell. It is a Balatro UIBox, so it uses the game's font,
+-- colours, shadows, hover and press sounds, and is reachable with the D-pad.
+-------------------------------------------------------------------------------------------------------------
+local bar = {
+    box = nil,
+    -- signature of what the strip shows; it is rebuilt only when one of these changes
+    jn = -1, cn = -1, jlim = -1, clim = -1, order = -1, sel = false, can_use = nil, sell = -1, dollars = -1,
+    use_t = 0,
+    rebuilds = 0,
+}
 
--- Find the currently highlighted Joker or Consumable on the top screen
 local function get_selected_top_card(G)
     if not G then return nil, nil, 0 end
     if G.jokers and G.jokers.highlighted and G.jokers.highlighted[1] then
@@ -474,10 +463,8 @@ local function get_selected_top_card(G)
     return nil, nil, 0
 end
 
--- Helper: select/highlight a top-screen card from the bottom touchscreen bar
 local function select_top_card(G, area, card)
     if not G or not area or not card then return end
-    -- Unhighlight the other top area so only one top card is selected at a time
     if area == G.jokers and G.consumeables and G.consumeables.unhighlight_all then
         G.consumeables:unhighlight_all()
     elseif area == G.consumeables and G.jokers and G.jokers.unhighlight_all then
@@ -493,7 +480,6 @@ local function select_top_card(G, area, card)
     end
 end
 
--- Reorder a card left (-1) or right (+1) inside G.jokers or G.consumeables
 local function move_top_card(area, idx, dir)
     if not area or not area.cards then return end
     local n = #area.cards
@@ -506,251 +492,311 @@ local function move_top_card(area, idx, dir)
     if _G.play_sound then pcall(_G.play_sound, "cardSlide1") end
 end
 
--- Add a button to the reusable bar_buttons array (zero table allocation after warm-up)
-local function push_bar_btn(x, y, w, h, label, bg_r, bg_g, bg_b, enabled, kind, ref, idx)
-    bar_button_count = bar_button_count + 1
-    local b = bar_buttons[bar_button_count]
-    if not b then
-        b = {}
-        bar_buttons[bar_button_count] = b
+local card_action_arg = { config = { ref_table = nil } }
+
+-- Perform a strip action (also the unit tests' entry point)
+function M.bar_action(kind, card, idx)
+    local G = _G.G
+    if not G then return false end
+    if kind == "select_joker" then
+        select_top_card(G, G.jokers, card)
+    elseif kind == "select_consumeable" then
+        select_top_card(G, G.consumeables, card)
+    elseif kind == "deselect" then
+        if G.jokers and G.jokers.unhighlight_all then G.jokers:unhighlight_all() end
+        if G.consumeables and G.consumeables.unhighlight_all then G.consumeables:unhighlight_all() end
+        if card and card.stop_hover then card:stop_hover() end
+    elseif kind == "move_left" or kind == "move_right" then
+        local area = (card and card.area) or nil
+        local _, _, i = get_selected_top_card(G)
+        move_top_card(area, idx or i, kind == "move_left" and -1 or 1)
+    elseif kind == "sell" and G.FUNCS and G.FUNCS.sell_card then
+        card_action_arg.config.ref_table = card
+        card_action_arg.config.button = "sell_card"
+        pcall(G.FUNCS.sell_card, card_action_arg)
+    elseif kind == "use" and G.FUNCS and G.FUNCS.use_card then
+        card_action_arg.config.ref_table = card
+        card_action_arg.config.button = "use_card"
+        pcall(G.FUNCS.use_card, card_action_arg)
+    elseif kind == "run_info" and G.FUNCS and G.FUNCS.run_info then
+        pcall(G.FUNCS.run_info)
+    elseif kind == "options" and G.FUNCS and G.FUNCS.options then
+        pcall(G.FUNCS.options)
+    elseif kind == "deck" and G.FUNCS and G.FUNCS.deck_info then
+        pcall(G.FUNCS.deck_info)
+    else
+        return false
     end
-    b.x, b.y, b.w, b.h = x, y, w, h
-    b.label = label
-    b.r, b.g, b.b = bg_r, bg_g, bg_b
-    b.enabled = enabled
-    b.kind = kind
-    b.ref = ref
-    b.idx = idx
+    bar.jn = -1 -- force a rebuild so the strip shows the new selection at once
+    return true
 end
 
-local function short_card_label(card, prefix, idx)
-    local name = card and card.ability and card.ability.name
-    if type(name) == "string" and #name > 0 then
-        if #name > 9 then return name:sub(1, 8) .. "." end
-        return name
+local function card_name(card)
+    local c = card and card.config and card.config.center
+    if c and _G.localize then
+        local ok, s = pcall(_G.localize, { type = "name_text", key = c.key, set = c.set })
+        if ok and type(s) == "string" and s ~= "" and s ~= "ERROR" then return s end
     end
-    return prefix .. tostring(idx)
+    return (card and card.ability and card.ability.name) or "?"
 end
 
--- Rebuild the contextual top-card control strip layout (called in draw, zero allocations)
-local function layout_top_card_bar(G)
-    bar_button_count = 0
-    if not G or G.STAGE ~= G.STAGES.RUN or G.OVERLAY_MENU then return end
+local function joker_colour(G, card)
+    local r = card and card.config and card.config.center and card.config.center.rarity
+    return (G.C.RARITY and G.C.RARITY[r]) or G.C.BLUE
+end
 
-    local bx = bar_rect.x + 8
-    local by = bar_rect.y + 8
-    local bh = bar_rect.h - 16
-    local gap = 6
+local function consumeable_colour(G, card)
+    local set = card and card.ability and card.ability.set
+    return (G.C.SECONDARY_SET and G.C.SECONDARY_SET[set]) or G.C.PURPLE
+end
 
+local function strip_button(G, label, colour, kind, card, idx, w, h, enabled, selected, text_scale)
+    return { n = G.UIT.C, config = {
+        align = "cm", minw = w, maxw = w, minh = h, r = 0.1, padding = 0.04,
+        colour = enabled and colour or G.C.UI.BACKGROUND_INACTIVE,
+        hover = enabled or nil, shadow = true,
+        button = enabled and "banana_strip" or nil,
+        banana = { kind = kind, card = card, idx = idx },
+        outline = selected and 1.6 or nil, outline_colour = selected and G.C.WHITE or nil,
+    }, nodes = {
+        { n = G.UIT.R, config = { align = "cm", maxw = w - 0.16 }, nodes = {
+            { n = G.UIT.T, config = { text = label, scale = text_scale or 0.36,
+                colour = enabled and G.C.UI.TEXT_LIGHT or G.C.UI.TEXT_INACTIVE, shadow = true } },
+        } },
+    } }
+end
+
+local function strip_group(G, title, nodes, minw)
+    return { n = G.UIT.C, config = { align = "cm", padding = 0.05, r = 0.1, colour = G.C.DYN_UI.BOSS_DARK, minw = minw }, nodes = {
+        { n = G.UIT.R, config = { align = "cm" }, nodes = {
+            { n = G.UIT.T, config = { text = title, scale = 0.28, colour = G.C.UI.TEXT_LIGHT, shadow = true } },
+        } },
+        { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = nodes },
+    } }
+end
+
+local STRIP_H = 0.72
+local STRIP_W = 20.6
+
+local function build_strip_def(G, can_use)
     local sel_card, sel_kind, sel_idx = get_selected_top_card(G)
+    local jcards = G.jokers.cards
+    local ccards = G.consumeables and G.consumeables.cards or {}
+    local loc = _G.localize or function(k) return k end
 
-    -- Left: Joker quick-select pills
-    local jcards = (G.jokers and G.jokers.cards) or nil
-    local jcount = jcards and #jcards or 0
-    local max_j_w = 340
-    if jcount > 0 then
-        local pw = math.min(78, math.floor((max_j_w - (jcount - 1) * gap) / jcount))
-        if pw < 38 then pw = 38 end
-        for i = 1, jcount do
+    local actions_w = sel_card and (sel_kind == "consumeable" and 6.2 or 4.6) or 6.2
+    local cons_w = 3.9
+    local jok_w = STRIP_W - actions_w - cons_w - 0.6
+
+    -- Jokers
+    local jn = #jcards
+    local jnodes = {}
+    if jn == 0 then
+        jnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = jok_w - 0.3, minh = STRIP_H }, nodes = {
+            { n = G.UIT.T, config = { text = "-", scale = 0.36, colour = G.C.UI.TEXT_INACTIVE } } } }
+    else
+        local w = math.min(2.4, (jok_w - 0.25 - 0.08 * (jn - 1)) / jn)
+        for i = 1, jn do
             local c = jcards[i]
-            local is_sel = (c == sel_card)
-            local lbl = (pw >= 62) and short_card_label(c, "J", i) or ("J" .. tostring(i))
-            push_bar_btn(bx, by, pw, bh, lbl,
-                is_sel and 0.96 or 0.22,
-                is_sel and 0.68 or 0.27,
-                is_sel and 0.14 or 0.32,
-                true, "select_joker", c, i)
-            bx = bx + pw + gap
+            jnodes[#jnodes + 1] = strip_button(G, w >= 1.25 and card_name(c) or tostring(i), joker_colour(G, c),
+                "select_joker", c, i, w, STRIP_H, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
         end
-    else
-        push_bar_btn(bx, by, 96, bh, "Jokers 0", 0.16, 0.19, 0.23, false, "noop", nil, 0)
-        bx = bx + 96 + gap
     end
-
-    bx = bx + 6
-
-    -- Middle: Consumable quick-select pills
-    local ccards = (G.consumeables and G.consumeables.cards) or nil
-    local ccount = ccards and #ccards or 0
-    if ccount > 0 then
-        local pw = math.min(82, math.floor((180 - (ccount - 1) * gap) / ccount))
-        if pw < 44 then pw = 44 end
-        for i = 1, ccount do
+    local jlim = (G.jokers.config and G.jokers.config.card_limit) or jn
+    -- Consumables
+    local cn = #ccards
+    local cnodes = {}
+    if cn == 0 then
+        cnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = cons_w - 0.3, minh = STRIP_H }, nodes = {
+            { n = G.UIT.T, config = { text = "-", scale = 0.36, colour = G.C.UI.TEXT_INACTIVE } } } }
+    else
+        local w = math.min(1.9, (cons_w - 0.25 - 0.08 * (cn - 1)) / cn)
+        for i = 1, cn do
             local c = ccards[i]
-            local is_sel = (c == sel_card)
-            local lbl = (pw >= 66) and short_card_label(c, "C", i) or ("C" .. tostring(i))
-            push_bar_btn(bx, by, pw, bh, lbl,
-                is_sel and 0.62 or 0.30,
-                is_sel and 0.32 or 0.22,
-                is_sel and 0.85 or 0.44,
-                true, "select_consumeable", c, i)
-            bx = bx + pw + gap
+            cnodes[#cnodes + 1] = strip_button(G, w >= 1.25 and card_name(c) or tostring(i), consumeable_colour(G, c),
+                "select_consumeable", c, i, w, STRIP_H, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
         end
-    else
-        push_bar_btn(bx, by, 96, bh, "Items 0", 0.16, 0.19, 0.23, false, "noop", nil, 0)
-        bx = bx + 96 + gap
     end
+    local clim = (G.consumeables and G.consumeables.config and G.consumeables.config.card_limit) or cn
 
-    -- Right-aligned contextual actions
-    local rx = bar_rect.x + bar_rect.w - 8
-
+    -- Actions: what Balatro shows on a selected card, or quick access to the HUD's buttons
+    local anodes = {}
     if sel_card then
-        -- Deselect [X]
-        local xw = 46
-        rx = rx - xw
-        push_bar_btn(rx, by, xw, bh, "X", 0.40, 0.22, 0.24, true, "deselect", sel_card, sel_idx)
-        rx = rx - gap
-
-        -- Sell button (if sellable)
-        local can_sell = (not sel_card.ability or not sel_card.ability.eternal) and (sel_card.sell_cost ~= nil)
-        local sw = 98
-        rx = rx - sw
-        local sell_lbl = "SELL $" .. tostring(sel_card.sell_cost or 0)
-        push_bar_btn(rx, by, sw, bh, sell_lbl,
-            can_sell and 0.18 or 0.22,
-            can_sell and 0.62 or 0.22,
-            can_sell and 0.36 or 0.24,
-            can_sell, "sell", sel_card, sel_idx)
-        rx = rx - gap
-
-        -- Use button (for Consumables)
-        if sel_kind == "consumeable" then
-            local can_use = false
-            if sel_card.can_use_consumeable then
-                local ok, res = pcall(sel_card.can_use_consumeable, sel_card, true)
-                can_use = ok and not not res
-            end
-            local uw = 86
-            rx = rx - uw
-            push_bar_btn(rx, by, uw, bh, "USE",
-                can_use and 0.90 or 0.25,
-                can_use and 0.30 or 0.25,
-                can_use and 0.24 or 0.28,
-                can_use, "use", sel_card, sel_idx)
-            rx = rx - gap
-        end
-
-        -- Reorder [<] [>] buttons
-        local area = (sel_kind == "joker") and G.jokers or G.consumeables
+        local area = sel_card.area
         local n = (area and area.cards) and #area.cards or 0
-        local mw = 46
-        rx = rx - mw
-        push_bar_btn(rx, by, mw, bh, ">",
-            sel_idx < n and 0.24 or 0.18,
-            sel_idx < n and 0.46 or 0.20,
-            sel_idx < n and 0.72 or 0.24,
-            sel_idx < n, "move_right", area, sel_idx)
-        rx = rx - gap
-        rx = rx - mw
-        push_bar_btn(rx, by, mw, bh, "<",
-            sel_idx > 1 and 0.24 or 0.18,
-            sel_idx > 1 and 0.46 or 0.20,
-            sel_idx > 1 and 0.72 or 0.24,
-            sel_idx > 1, "move_left", area, sel_idx)
-    else
-        -- No top card selected: quick touch access to Options and Run Info
-        local ow = 104
-        rx = rx - ow
-        push_bar_btn(rx, by, ow, bh, "OPTIONS", 0.85, 0.56, 0.18, true, "options", nil, 0)
-        rx = rx - gap
-        local rw = 110
-        rx = rx - rw
-        push_bar_btn(rx, by, rw, bh, "RUN INFO", 0.84, 0.26, 0.24, true, "run_info", nil, 0)
-    end
-end
-
--- Execute a tap on the contextual top-card control strip; returns true if consumed
-function M.handle_bar_tap(px, py)
-    local G = _G.G
-    if not cfg.enabled or not G or G.STAGE ~= G.STAGES.RUN or G.OVERLAY_MENU then
-        return false
-    end
-    if py < bar_rect.y or py > bar_rect.y + bar_rect.h then
-        return false
-    end
-
-    layout_top_card_bar(G)
-    for i = 1, bar_button_count do
-        local b = bar_buttons[i]
-        if px >= b.x and px <= b.x + b.w and py >= b.y and py <= b.y + b.h then
-            touch_state.total_bar_taps = touch_state.total_bar_taps + 1
-            if not b.enabled then return true end
-            if b.kind == "select_joker" then
-                select_top_card(G, G.jokers, b.ref)
-            elseif b.kind == "select_consumeable" then
-                select_top_card(G, G.consumeables, b.ref)
-            elseif b.kind == "deselect" then
-                if G.jokers and G.jokers.unhighlight_all then G.jokers:unhighlight_all() end
-                if G.consumeables and G.consumeables.unhighlight_all then G.consumeables:unhighlight_all() end
-                if b.ref and b.ref.stop_hover then b.ref:stop_hover() end
-            elseif b.kind == "move_left" then
-                move_top_card(b.ref, b.idx, -1)
-            elseif b.kind == "move_right" then
-                move_top_card(b.ref, b.idx, 1)
-            elseif b.kind == "sell" and G.FUNCS and G.FUNCS.sell_card then
-                card_action_arg.config.ref_table = b.ref
-                card_action_arg.config.button = "sell_card"
-                pcall(G.FUNCS.sell_card, card_action_arg)
-            elseif b.kind == "use" and G.FUNCS and G.FUNCS.use_card then
-                card_action_arg.config.ref_table = b.ref
-                card_action_arg.config.button = "use_card"
-                pcall(G.FUNCS.use_card, card_action_arg)
-            elseif b.kind == "run_info" and G.FUNCS and G.FUNCS.run_info then
-                pcall(G.FUNCS.run_info)
-            elseif b.kind == "options" and G.FUNCS and G.FUNCS.options then
-                pcall(G.FUNCS.options)
-            end
-            return true
+        anodes[#anodes + 1] = strip_button(G, "<", G.C.BLUE, "move_left", sel_card, sel_idx, 0.8, STRIP_H, sel_idx > 1, false, 0.45)
+        anodes[#anodes + 1] = strip_button(G, ">", G.C.BLUE, "move_right", sel_card, sel_idx, 0.8, STRIP_H, sel_idx < n, false, 0.45)
+        if sel_kind == "consumeable" then
+            anodes[#anodes + 1] = strip_button(G, loc("b_use"), G.C.RED, "use", sel_card, sel_idx, 1.5, STRIP_H, can_use, false)
         end
+        local can_sell = not (sel_card.ability and sel_card.ability.eternal)
+        if sel_card.can_sell_card then
+            local ok, r = pcall(sel_card.can_sell_card, sel_card)
+            if ok then can_sell = r end
+        end
+        anodes[#anodes + 1] = strip_button(G, loc("b_sell") .. " $" .. tostring(sel_card.sell_cost or 0), G.C.GREEN,
+            "sell", sel_card, sel_idx, 1.75, STRIP_H, not not can_sell, false)
+    else
+        anodes[#anodes + 1] = strip_button(G, loc("b_run_info_1") .. " " .. loc("b_run_info_2"), G.C.RED, "run_info", nil, 0, 2.0, STRIP_H, true, false, 0.32)
+        anodes[#anodes + 1] = strip_button(G, loc("b_deck"), G.C.BLUE, "deck", nil, 0, 1.6, STRIP_H, true, false, 0.32)
+        anodes[#anodes + 1] = strip_button(G, loc("b_options"), G.C.ORANGE, "options", nil, 0, 2.0, STRIP_H, true, false, 0.32)
     end
-    return true -- Consume dead-space taps inside the bar strip so they don't mis-tap cards
+
+    return { n = G.UIT.ROOT, config = { align = "cm", colour = G.C.DYN_UI.MAIN, emboss = 0.05, r = 0.1, padding = 0.08, minw = STRIP_W }, nodes = {
+        strip_group(G, loc("b_jokers") .. "  " .. jn .. "/" .. jlim, jnodes, jok_w),
+        { n = G.UIT.C, config = { minw = 0.08 }, nodes = {} },
+        strip_group(G, loc("b_stat_consumables") .. "  " .. cn .. "/" .. clim, cnodes, cons_w),
+        { n = G.UIT.C, config = { minw = 0.08 }, nodes = {} },
+        { n = G.UIT.C, config = { align = "cm", padding = 0.05, r = 0.1, colour = G.C.DYN_UI.BOSS_DARK, minw = actions_w, minh = STRIP_H + 0.42 }, nodes = {
+            { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = anodes },
+        } },
+    } }
 end
 
--- Draw the contextual top-card control strip on the bottom touchscreen (zero allocations)
-function M.draw_overlay()
-    local G = _G.G
-    if not cfg.enabled or not G or G.STAGE ~= G.STAGES.RUN or G.OVERLAY_MENU then
+local function strip_wanted(G)
+    if not G or G.STAGE ~= G.STAGES.RUN or G.OVERLAY_MENU or not G.jokers or not G.jokers.cards then return false end
+    local st, S = G.STATE, G.STATES
+    if st == S.GAME_OVER or st == S.SPLASH or st == S.MENU then return false end
+    return true
+end
+
+local function order_hash(cards)
+    local h = 0
+    for i = 1, #cards do
+        local id = cards[i].sort_id or cards[i].ID or i
+        h = (h * 31 + id * i) % 1000003
+    end
+    return h
+end
+
+local function sync_strip(G, dt)
+    if not G.UIT or not _G.UIBox then return end
+    if not strip_wanted(G) then
+        if live(bar.box) then bar.box:remove() end
+        bar.box = nil
+        bar.jn = -1
         return
     end
-    if not love or not love.graphics then return end
-
-    layout_top_card_bar(G)
-    if bar_button_count == 0 then return end
-
-    love.graphics.push("all")
-    love.graphics.origin()
-    love.graphics.setShader()
-
-    -- Subtle dark translucent strip matching Balatro's HUD chrome
-    love.graphics.setColor(0.09, 0.12, 0.15, 0.88)
-    love.graphics.rectangle("fill", bar_rect.x, bar_rect.y, bar_rect.w, bar_rect.h, 10, 10)
-    love.graphics.setColor(0.32, 0.39, 0.45, 0.75)
-    love.graphics.setLineWidth(2)
-    love.graphics.rectangle("line", bar_rect.x, bar_rect.y, bar_rect.w, bar_rect.h, 10, 10)
-
-    local font = (G.LANG and G.LANG.font and G.LANG.font.FONT) or love.graphics.getFont()
-    if font then love.graphics.setFont(font) end
-
-    for i = 1, bar_button_count do
-        local b = bar_buttons[i]
-        -- Button shadow
-        love.graphics.setColor(0, 0, 0, 0.35)
-        love.graphics.rectangle("fill", b.x, b.y + 3, b.w, b.h, 8, 8)
-        -- Button body
-        love.graphics.setColor(b.r, b.g, b.b, b.enabled and 0.96 or 0.55)
-        love.graphics.rectangle("fill", b.x, b.y, b.w, b.h, 8, 8)
-        -- Label
-        love.graphics.setColor(1, 1, 1, b.enabled and 1.0 or 0.50)
-        local fh = font and font:getHeight() or 14
-        local scale = 0.55
-        if fh > 0 then
-            scale = math.min(0.65, 22 / fh)
+    local sel_card, sel_kind = get_selected_top_card(G)
+    local can_use = nil
+    if sel_kind == "consumeable" then
+        bar.use_t = bar.use_t - (dt or 0)
+        if bar.use_t <= 0 or bar.sel ~= sel_card then
+            bar.use_t = 0.15
+            local ok, res = pcall(sel_card.can_use_consumeable, sel_card, true)
+            bar.last_can_use = ok and not not res
         end
-        local ty = b.y + (b.h - fh * scale) * 0.5
-        love.graphics.printf(b.label, b.x + 2, ty, (b.w - 4) / scale, "center", 0, scale, scale)
+        can_use = bar.last_can_use
+    end
+    local ccards = G.consumeables and G.consumeables.cards or {}
+    local jn, cn = #G.jokers.cards, #ccards
+    local jlim = G.jokers.config and G.jokers.config.card_limit or 0
+    local clim = G.consumeables and G.consumeables.config and G.consumeables.config.card_limit or 0
+    local order = (order_hash(G.jokers.cards) * 7 + order_hash(ccards)) % 1000003
+    local sell = sel_card and sel_card.sell_cost or -1
+    if live(bar.box) and bar.jn == jn and bar.cn == cn and bar.jlim == jlim and bar.clim == clim
+        and bar.order == order and bar.sel == (sel_card or false) and bar.can_use == can_use and bar.sell == sell then
+        return
+    end
+    bar.jn, bar.cn, bar.jlim, bar.clim, bar.order = jn, cn, jlim, clim, order
+    bar.sel, bar.can_use, bar.sell = sel_card or false, can_use, sell
+
+    local first = not live(bar.box)
+    if live(bar.box) then bar.box:remove() end
+    bar.box = _G.UIBox({
+        definition = build_strip_def(G, can_use),
+        config = { align = "tmi", offset = { x = 0, y = L.bar_gap }, major = G.BANANA_BOTTOM_PANEL, bond = first and "Strong" or "Weak" },
+    })
+    bar.rebuilds = bar.rebuilds + 1
+end
+
+function M.get_strip()
+    return bar.box
+end
+
+function M.get_strip_rebuilds()
+    return bar.rebuilds
+end
+
+-------------------------------------------------------------------------------------------------------------
+-- Keep all state UIBoxes, menus, overlays, and background positioned across the two panels
+-------------------------------------------------------------------------------------------------------------
+local function sync_state_uiboxes(G, dt)
+    if not G then return end
+    sync_bottom_attach(G)
+    local bot = geom.bot_y_tiles
+
+    -- Expand background shader sprite to cover both stacked panels (33 tiles tall)
+    if G.SPLASH_BACK and G.SPLASH_BACK.T then
+        if G.SPLASH_BACK.T.h < 50 then
+            G.SPLASH_BACK.T.w = G.TILE_W + 60
+            G.SPLASH_BACK.T.h = 58
+            G.SPLASH_BACK:set_alignment({
+                major = G.ROOM,
+                type = "cm",
+                bond = "Strong",
+                offset = { x = 0, y = geom.top_h_tiles * 0.5 },
+            })
+        end
     end
 
-    love.graphics.pop()
+    -- Main menu: logo and card on the top screen, the buttons and profile on the bottom screen
+    anchor_box(G.MAIN_MENU_UI, G.BANANA_BOTTOM_PANEL, "cm", 0, 0.6)
+    anchor_box(G.PROFILE_BUTTON, G.BANANA_BOTTOM_PANEL, "bli", 0.3, -0.5)
+
+    -- The HUD sidebar ends at the hinge
+    clip_to_top(G.HUD)
+
+    -- Panels rising from below, all on the bottom screen under the touch strip
+    place_panel(G, G.shop, "shop", REST.shop, bot + L.shop_top)
+    place_panel(G, G.blind_select, "blind_select", nil, bot + L.blind_top)
+    place_panel(G, G.round_eval, "round_eval", REST.round_eval, bot + L.eval_top)
+    if G.booster_pack then
+        place_panel(G, G.booster_pack, "booster_pack", REST.booster_pack,
+            bot + (is_hand_pack_state(G) and L.pack_top_with_hand or L.pack_top))
+    end
+
+    -- Play Hand / Sort / Discard under the enlarged hand (the cards grow about their centre)
+    if live(G.buttons) and G.buttons.alignment and G.hand then
+        local grow = (cfg.hand_card_scale / cfg.default_card_scale - 1) * G.hand.T.h * 0.5
+        G.buttons.alignment.offset.x = (G.TILE_W * 0.5) - (G.hand.T.x + G.hand.T.w * 0.5)
+        G.buttons.alignment.offset.y = L.buttons_gap + grow
+    end
+
+    sync_strip(G, dt)
+end
+
+-- Keep popups (card descriptions) on one screen: never sliced by the hinge, never under the touch strip
+local function clamp_popups_to_panel(G)
+    if not G or not G.I or not G.I.POPUP then return end
+    local hinge = geom.top_h_tiles
+    local margin = 0.25
+    local strip_bottom = hinge + 1.55
+    if live(bar.box) and bar.box.T then strip_bottom = bar.box.T.y + bar.box.T.h + 0.1 end
+    for _, pop in pairs(G.I.POPUP) do
+        if pop and pop.T and pop.VT then
+            local cy = pop.T.y + pop.T.h * 0.5
+            if cy < hinge then
+                if pop.T.y + pop.T.h > hinge - margin then
+                    pop.T.y = hinge - margin - pop.T.h
+                    pop.VT.y = pop.T.y
+                end
+                if pop.T.y < margin then
+                    pop.T.y = margin
+                    pop.VT.y = pop.T.y
+                end
+            else
+                if pop.T.y < strip_bottom then
+                    pop.T.y = strip_bottom
+                    pop.VT.y = pop.T.y
+                end
+                if pop.T.y + pop.T.h > geom.total_h_tiles - margin then
+                    pop.T.y = geom.total_h_tiles - margin - pop.T.h
+                    pop.VT.y = pop.T.y
+                end
+            end
+        end
+    end
 end
 
 -- Poll raw love.touch as a zero-allocation fallback in case SDL_VIDEODRIVER=offscreen
@@ -773,12 +819,7 @@ local function poll_raw_touch(G)
                     G.CONTROLLER:set_HID_flags("touch")
                     G.CONTROLLER.cursor_position.x = tx
                     G.CONTROLLER.cursor_position.y = ty
-                    if M.handle_bar_tap(tx, ty) then
-                        touch_state.bar_captured = true
-                    else
-                        touch_state.bar_captured = false
-                        G.CONTROLLER:queue_L_cursor_press(tx, ty)
-                    end
+                    G.CONTROLLER:queue_L_cursor_press(tx, ty)
                 end
             else
                 -- Dragging: keep cursor synced to active finger
@@ -787,18 +828,28 @@ local function poll_raw_touch(G)
             end
         end
     elseif touch_state.active_id ~= nil then
-        local was_bar = touch_state.bar_captured
         local was_mouse = touch_state.mouse_touch_seen
         touch_state.active_id = nil
-        touch_state.bar_captured = false
         touch_state.mouse_touch_seen = false
-        if not was_bar and not was_mouse then
+        if not was_mouse then
             G.CONTROLLER:L_cursor_release(touch_state.x, touch_state.y)
         end
     end
 end
 
 -- Hook Controller class before G:start_up()
+-- Run fn with G.ROOM.T.h raised to the stacked surface's height, then restore it (also when fn errors).
+function M.with_tall_room(fn, ...)
+    local G = _G.G
+    if not (cfg.enabled and G and G.ROOM and G.ROOM.T) then return fn(...) end
+    local saved = G.ROOM.T.h
+    G.ROOM.T.h = geom.total_h_tiles
+    local ok, a, b = pcall(fn, ...)
+    G.ROOM.T.h = saved
+    if not ok then error(a, 0) end
+    return a, b
+end
+
 function M.hook_controller(Controller)
     if not cfg.enabled or not Controller then return end
     if Controller._banana_dual_hooked then return end
@@ -817,6 +868,18 @@ function M.hook_controller(Controller)
                 return res
             end
             return orig_coll(self, cursor_trans)
+        end
+    end
+
+    -- Balatro culls registry clicks (button shortcuts) and gamepad focus to G.ROOM.T.h (11.5 tiles): on the
+    -- stacked surface every bottom-screen button sits below that, so A/B shortcuts and the D-pad could not reach
+    -- them. Lift ROOM.T.h to the full surface for these two calls only.
+    for _, name in ipairs({ "process_registry", "is_node_focusable" }) do
+        local orig = Controller[name]
+        if type(orig) == "function" then
+            Controller[name] = function(self, ...)
+                return M.with_tall_room(orig, self, ...)
+            end
         end
     end
 
@@ -847,6 +910,36 @@ end
 function M.install_hooks()
     if not cfg.enabled or hooks_installed then return end
     hooks_installed = true
+
+    -- Booster pack choosers are built around G.CARD_W / G.CARD_H: building them with both scaled makes the pack
+    -- area and its UIBox L.pack_k times larger, and sync_hand_card_scales draws the cards to fill it.
+    for _, name in ipairs({ "create_UIBox_arcana_pack", "create_UIBox_spectral_pack", "create_UIBox_standard_pack",
+        "create_UIBox_buffoon_pack", "create_UIBox_celestial_pack" }) do
+        local orig = _G[name]
+        if type(orig) == "function" then
+            _G[name] = function(...)
+                local G = _G.G
+                local cw, ch = G.CARD_W, G.CARD_H
+                G.CARD_W, G.CARD_H = cw * L.pack_k, ch * L.pack_k
+                local ok, res = pcall(orig, ...)
+                G.CARD_W, G.CARD_H = cw, ch
+                if not ok then error(res, 0) end
+                if G.pack_cards then G.pack_cards._banana_k = L.pack_k end
+                return res
+            end
+        end
+    end
+
+    -- Booster packs emplace their cards only once G.pack_cards has eased above G.ROOM.T.h (card.lua, the event
+    -- after open): with the pack area on the bottom screen that never happens and the pack soft-locks with no
+    -- cards. Events run with ROOM.T.h lifted to the full surface.
+    if _G.EventManager and type(_G.EventManager.update) == "function" and not _G.EventManager._banana_tall then
+        _G.EventManager._banana_tall = true
+        local orig_ev = _G.EventManager.update
+        _G.EventManager.update = function(self, ...)
+            return M.with_tall_room(orig_ev, self, ...)
+        end
+    end
 
     -- 1. Replace love.resize with dual-screen resize (no portrait clamp)
     if love then
@@ -891,49 +984,79 @@ function M.install_hooks()
         end
     end
 
-    -- 4. Hook Card:align_h_popup() so top cards open downward on top screen and
-    --    bottom hand cards stay cleanly below the hinge
+    -- 4. Hook Card:align_h_popup(): Jokers (top row) open their description downwards, consumables (bottom row of
+    --    the top screen) and hand cards upwards, so none crosses the hinge. These cards are drawn larger than their
+    --    T box (T.scale above 1), so the popup is moved out by the overhang or it covers the card's edge.
     if _G.Card and type(_G.Card.align_h_popup) == "function" then
         local orig_align_popup = _G.Card.align_h_popup
         _G.Card.align_h_popup = function(self)
             local res = orig_align_popup(self)
             local G = _G.G
             if res and G and self.area then
-                if self.area == G.jokers or self.area == G.consumeables then
-                    res.type = "bm"
-                elseif self.area == G.hand then
-                    res.type = "tm"
+                local dir
+                if self.area == G.jokers then
+                    dir = "bm"
+                elseif self.area == G.consumeables or self.area == G.hand then
+                    dir = "tm"
+                end
+                if dir then
+                    res.type = dir
+                    res.offset = res.offset or { x = 0, y = 0 }
+                    res.offset.x = 0
+                    local over = math.max(0, (self.T.scale or 1) - 1) * self.T.h * 0.5
+                    if dir == "bm" then
+                        res.offset.y = math.max(res.offset.y or 0, 0.12) + over
+                    else
+                        res.offset.y = math.min(res.offset.y or 0, -0.08) - over
+                    end
                 end
             end
             return res
         end
     end
 
-    -- 5. Hook love.mousepressed / mousereleased so bar taps are intercepted cleanly
+    -- 5. Count presses and note SDL's touch-synthesised mouse events (so the raw touch poll doesn't press twice)
     if love and type(love.mousepressed) == "function" then
         local orig_mp = love.mousepressed
         love.mousepressed = function(x, y, button, touch)
             if button == 1 then
                 touch_state.total_presses = touch_state.total_presses + 1
                 if touch then touch_state.mouse_touch_seen = true end
-                if M.handle_bar_tap(x, y) then
-                    touch_state.bar_captured = true
-                    return
-                end
-                touch_state.bar_captured = false
             end
             return orig_mp(x, y, button, touch)
         end
     end
-    if love and type(love.mousereleased) == "function" then
-        local orig_mr = love.mousereleased
-        love.mousereleased = function(x, y, button)
-            if button == 1 and touch_state.bar_captured then
-                touch_state.bar_captured = false
-                touch_state.mouse_touch_seen = false
-                return
+
+    -- 5b. Strip buttons, overlays on the touch screen, larger Play/Discard row
+    if _G.G and _G.G.FUNCS then
+        local G = _G.G
+        G.FUNCS.banana_strip = function(e)
+            local a = e and e.config and e.config.banana
+            if a then M.bar_action(a.kind, a.card, a.idx) end
+        end
+        -- Options, Run Info, Collection, deck view, game over, new run: Balatro anchors overlays to
+        -- G.ROOM_ATTACH (the top screen here); they want touch, so they open on the bottom screen.
+        if type(G.FUNCS.overlay_menu) == "function" and not G.FUNCS._banana_overlay_wrapped then
+            G.FUNCS._banana_overlay_wrapped = true
+            local orig_overlay = G.FUNCS.overlay_menu
+            G.FUNCS.overlay_menu = function(args)
+                if cfg.enabled and args and _G.G.BANANA_BOTTOM_ATTACH then
+                    args.config = args.config or {}
+                    if not args.config.major or args.config.major == _G.G.ROOM_ATTACH then
+                        args.config.major = _G.G.BANANA_BOTTOM_ATTACH
+                    end
+                end
+                return orig_overlay(args)
             end
-            return orig_mr(x, y, button)
+        end
+    end
+    if type(_G.create_UIBox_buttons) == "function" and not _G._banana_buttons_wrapped then
+        _G._banana_buttons_wrapped = true
+        local orig_buttons = _G.create_UIBox_buttons
+        _G.create_UIBox_buttons = function(...)
+            local def = orig_buttons(...)
+            if cfg.enabled then scale_def(def, L.buttons_scale) end
+            return def
         end
     end
 
@@ -999,8 +1122,6 @@ function M.install_hooks()
             orig_draw(self)
             crt_bypass_active = false
 
-            -- Draw contextual top-card bar on bottom touchscreen
-            M.draw_overlay()
         end
     end
 
@@ -1015,7 +1136,7 @@ function M.on_update(dt)
     if not cfg.enabled then return end
     local G = _G.G
     if not G then return end
-    sync_state_uiboxes(G)
+    sync_state_uiboxes(G, dt)
     sync_hand_card_scales(G)
     clamp_popups_to_panel(G)
     poll_raw_touch(G)
