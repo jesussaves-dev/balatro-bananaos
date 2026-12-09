@@ -69,7 +69,12 @@ local steps = {
     { cond = function() return in_state("SPLASH") or in_state("MENU") end, timeout = 20 },
     { act = function() if G_().STATE == G_().STATES.SPLASH then G_().FUNCS.go_to_menu() end end,
       cond = function() return in_state("MENU") end, delay = 3.5, shot = "01-main-menu" },
-    { act = function() G_().FUNCS.start_run(nil, { stake = 1, seed = "BANANA1" }) end,
+    { act = function() G_().FUNCS.profile_select({ config = {} }) end, delay = 1.5, shot = "01b-profile-select" },
+    { act = function() G_().FUNCS.exit_overlay_menu(); G_().FUNCS.settings({ config = {} }) end, delay = 1.5, shot = "01c-settings" },
+    { act = function() G_().FUNCS.exit_overlay_menu(); G_().FUNCS.your_collection({ config = {} }) end, delay = 1.5, shot = "01d-collection" },
+    { act = function() G_().FUNCS.your_collection_jokers({ config = {} }) end, delay = 1.5, shot = "01e-collection-jokers" },
+    { act = function() G_().FUNCS.exit_overlay_menu(); G_().FUNCS.setup_run({ config = {} }) end, delay = 1.5, shot = "01f-deck-select" },
+    { act = function() G_().FUNCS.exit_overlay_menu(); G_().FUNCS.start_run(nil, { stake = 1, seed = "BANANA1" }) end,
       cond = function() return in_state("BLIND_SELECT") end, delay = 3.0, shot = "02-blind-select" },
     { act = function()
           local G = G_()

@@ -184,13 +184,20 @@ Developed on a separate branch (`feat/dual-screen`) preserving the stable single
 - **Known Limitations:**
   - `BANANA_RUMBLE` remains `off` pending the upstream/BananaOS kernel fix for `rocknix-singleadc-joypad.c:989`.
   - Original 2-stick RG DS (which has two touchscreens) is not hardware-tested here; `dual.lua` targets the single-touchscreen RG DS Plus bottom panel (`BP_MapTouch`).
-  - Cards drawn larger than vanilla (hand `1.5x`, Jokers `1.45x`, packs `1.6x`) keep vanilla's collision box: `Card.T.scale` only scales the drawing, so a tap on the outer rim of a card misses it. Pack cards are built larger (real `T.w`/`T.h`), so they don't have this.
-  - The shop, blind select and round eval panels keep vanilla's empty lower extension, which on the taller bottom screen ends below the visible area.
   - In the Standard pack the hand is not shown (vanilla behaviour).
   - About 1.2 FPS below the baseline in hand selection (V2); not removed without giving up the larger cards.
 
-### 9.5 Layout Redesign: Screenshots
-`tools/visual-tour.sh <out> [dual|single]` drives a seeded run through every state (`BANANA_TOUR`, `compat/banana/tour.lua`, inert otherwise) and writes one PNG per state; the same tour ran on the device.
-- Before (dual, `dff8f3e`): `out/visual/before/`; after: `out/visual/after/`; on the RG DS Plus: `out/visual/device/`.
-- Single-screen fallback before/after: `out/visual/single-before/`, `out/visual/single-after/`, which match: the redesign only acts in dual mode.
-- Fixed along the way: booster packs on the bottom screen never got their cards (vanilla culls events and focus below `G.ROOM.T.h = 11.5`; `dual.with_tall_room` lifts it during `EventManager.update`, `process_registry` and `is_node_focusable`), the strip drew above the hinge with `ERROR` labels, and consumable popups crossed the hinge.
+### 9.5 Layout Redesign & Final Polish: Screenshots
+`tools/visual-tour.sh <out> [dual|single]` drives a seeded run through 25 states (`BANANA_TOUR`, `compat/banana/tour.lua`, inert otherwise) and writes one PNG per state.
+- Initial layout redesign (`28c97c6`): before (`dff8f3e`) in `out/visual/before/`, after in `out/visual/after/`, RG DS Plus in `out/visual/device/`.
+- Final UI & usability polish (desktop verified; hardware confirmation pending):
+  - Before (`28c97c6` + menu/overlay tour states): `out/visual/polish-before/` (25 shots).
+  - After (iteration 1 -> iteration 2 final): `out/visual/polish-after-it1/` -> `out/visual/polish-after-final/` (25 shots, exit 0, 0 errors).
+  - Single-screen fallback after polish: `out/visual/polish-single-after/` (25 shots, exit 0, 0 errors — vanilla single-screen layout preserved).
+  - Completed fixes in the polish pass:
+    - Redesigned `create_UIBox_main_menu_buttons` as a balanced 2-row handheld bottom-screen menu (`PLAY` / `COLLECTION`, `OPTIONS` / `QUIT` / Language) with a centered, scaled `Profile` pill (`1.35x`).
+    - Scaled bottom-screen overlays (`Profile Select`, `Settings`, `Collection`, `Collection` card grids, `New Run / Deck Select`, `Options`, `Run Info` + tabs, `Game Over`) while preserving full-width `Deck View` and backdrop dim layers.
+    - Removed `UIBox_dyn_container`'s 30-tile vertical tail in dual mode so `Shop`, `Blind Select`, `Round Eval`, and all 5 Booster Pack banners end cleanly with rounded borders and zero lower-screen overflow.
+    - Scaled `Shop` (`1.24x`) and `Blind Select` (`1.24x`, uniform card height) to fill the bottom touchscreen, nudged shop price tags clear of enlarged booster packs, and centered non-hand booster packs vertically.
+    - Hid the overlapping side `use_button` on top-screen Jokers/Consumables (operated via the bottom touch strip) and offset `USE`/`SELECT` below enlarged booster pack cards.
+    - Hooked `Card:collides_with_point` with a zero-allocation scratch rect so enlarged cards and Jokers (`VT.scale > 1.01`) match their visible drawn bounds for touch and cursor hit-testing.

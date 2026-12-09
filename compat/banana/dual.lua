@@ -211,14 +211,26 @@ local L = {
     hand_pack_y = 7.6,         -- Tarot/Spectral/Planet packs fan the hand 1.8 card heights above G.hand.T.y
     hand_pack_k = 1.25,        -- the fanned hand's size in those packs
     hand_away_y = 18.5,        -- hand parked below the bottom screen in the shop, blind select and cash out
-    shop_top = 3.4,            -- top edges below the hinge: the shop and blind select sit in the middle of the
-    blind_top = 3.0,           -- screen (their panels run on past its bottom, as on a single screen)
-    eval_top = 2.0,            -- cash out grows downwards row by row, so it starts higher
+    shop_k = 1.24,             -- shop scaled to fill the bottom touchscreen cleanly
+    shop_top = 2.6,            -- top edge below the hinge (no 30-tile lower-screen tail)
+    blind_k = 1.24,            -- blind select cards scaled for thumb readability
+    blind_top = 2.8,
+    eval_top = 2.5,            -- cash out grows downwards row by row without overflowing
     pack_k = 1.6,              -- booster pack cards drawn 1.6x
-    pack_top = 4.2,            -- booster pack chooser
-    pack_top_with_hand = 6.5,  -- booster pack chooser below the fanned hand
+    pack_top = 3.1,            -- booster pack chooser centered cleanly when no hand is fanned
+    pack_top_with_hand = 6.4,  -- booster pack chooser below the fanned hand
     buttons_scale = 1.75,      -- Play Hand / Sort / Discard enlarged for the thumb
     buttons_gap = 0.7,
+    -- Menus & overlays on the bottom touchscreen
+    menu_profile_k = 1.35,
+    options_k = 1.28,
+    settings_k = 1.20,
+    profile_k = 1.26,
+    collection_k = 1.24,
+    collection_cards_k = 1.18,
+    run_setup_k = 1.22,
+    run_info_k = 1.20,
+    game_over_k = 1.16,
 }
 
 -- Rest offsets Balatro gives each panel once it has slid in (game.lua update_shop, update_round_eval,
@@ -273,17 +285,24 @@ local function anchor_box(box, major, atype, ox, oy)
     end
 end
 
--- Multiply the sizes in a UI definition tree (button rows built for a 11.5-tile room get a 16.5-tile screen).
+-- Multiply the sizes in a UI definition tree (panels built for a 11.5-tile room get a 16.5-tile screen).
+-- Skips huge backdrop dimensions (>= 40 tiles, e.g. generic_options' 5x dim layer).
 local SCALE_KEYS = { "minw", "minh", "maxw", "maxh", "padding" }
 local function scale_def(node, k)
     if type(node) ~= "table" then return node end
     local c = node.config
+    local UIT = _G.G and _G.G.UIT
     if c then
         for i = 1, #SCALE_KEYS do
             local key = SCALE_KEYS[i]
-            if type(c[key]) == "number" then c[key] = c[key] * k end
+            local v = c[key]
+            if type(v) == "number" and v < 40 then c[key] = v * k end
         end
-        if node.n == (_G.G and _G.G.UIT and _G.G.UIT.T) and type(c.scale) == "number" then c.scale = c.scale * k end
+        if UIT and node.n == UIT.T and type(c.scale) == "number" then c.scale = c.scale * k end
+        if UIT and node.n == UIT.B then
+            if type(c.w) == "number" and c.w < 40 then c.w = c.w * k end
+            if type(c.h) == "number" and c.h < 40 then c.h = c.h * k end
+        end
     end
     if node.nodes then
         for i = 1, #node.nodes do scale_def(node.nodes[i], k) end
@@ -291,6 +310,20 @@ local function scale_def(node, k)
     return node
 end
 M._scale_def = scale_def
+
+-- Guard against double-scaling when a parent UI builder synchronously calls a child/tab builder.
+local scale_depth = 0
+local function call_scaled_def(orig, k, ...)
+    if not cfg.enabled or scale_depth > 0 then
+        return orig(...)
+    end
+    scale_depth = scale_depth + 1
+    local ok, res = pcall(orig, ...)
+    scale_depth = scale_depth - 1
+    if not ok then error(res, 0) end
+    if type(res) == "table" then scale_def(res, k) end
+    return res
+end
 
 local function apply_screen_positions(G)
     if not G then return end
@@ -371,8 +404,53 @@ local function desired_hand_y(G)
 end
 
 -- Update enlarged hand card scales cleanly (zero allocations)
+local function scale_area(area, k, cw)
+    if not area or area.REMOVED or not area.cards then return end
+    local want = cfg.default_card_scale * k
+    local cs = area.cards
+    local base_w = cw or 2.0488
+    for i = 1, #cs do
+        local c = cs[i]
+        if c and c.T then
+            -- Cards constructed while G.CARD_W was already scaled (e.g. page 1 of Collection) keep default scale;
+            -- cards constructed at vanilla G.CARD_W (hand, Jokers, shop, packs, page 2+ of Collection) get scaled.
+            local target = (c.T.w and c.T.w > base_w * 1.05 and k > 1) and cfg.default_card_scale or want
+            if c.T.scale ~= target then c.T.scale = target end
+        end
+    end
+end
+
+-- Keep shop price tags clear of the top edge of enlarged shop cards (especially tall booster packs).
+local function nudge_shop_prices(area)
+    if not area or area.REMOVED or not area.cards then return end
+    local cs = area.cards
+    for i = 1, #cs do
+        local c = cs[i]
+        if c and not c._banana_price_nudged and c.T and c.children and c.children.price and c.children.price.alignment then
+            local s = c.T.scale or cfg.default_card_scale
+            if s > cfg.default_card_scale + 0.01 then
+                local over = (s - cfg.default_card_scale) * (c.T.h or 2.75) * 0.55
+                local off = c.children.price.alignment.offset
+                if off then
+                    off.y = (off.y or 0) - over
+                    c._banana_price_nudged = true
+                end
+            end
+        end
+    end
+end
+
 local function sync_hand_card_scales(G)
-    if not G or not G.hand or not G.hand.cards then return end
+    if not G then return end
+    local cw = G.CARD_W or 2.0488
+    -- Collection card grids (can be opened from Main Menu or Run)
+    if G.your_collection then
+        for i = 1, #G.your_collection do
+            local area = G.your_collection[i]
+            if area and area._banana_k then scale_area(area, area._banana_k, cw) end
+        end
+    end
+    if not G.hand or not G.hand.cards then return end
     local target_scale = cfg.default_card_scale
     if G.deck_preview then
         target_scale = cfg.default_card_scale
@@ -388,20 +466,23 @@ local function sync_hand_card_scales(G)
             c.T.scale = target_scale
         end
     end
-    local function scale_area(area, k)
-        if not area or not area.cards then return end
-        local want = cfg.default_card_scale * k
-        local cs = area.cards
-        for i = 1, #cs do
-            local c = cs[i]
-            if c and c.T and c.T.scale ~= want then c.T.scale = want end
-        end
-    end
     if G.STAGE == G.STAGES.RUN then
-        scale_area(G.jokers, L.joker_k)
-        scale_area(G.consumeables, L.consumeable_k)
-        if G.pack_cards and not G.pack_cards.REMOVED and G.pack_cards._banana_k then
-            scale_area(G.pack_cards, G.pack_cards._banana_k)
+        scale_area(G.jokers, L.joker_k, cw)
+        scale_area(G.consumeables, L.consumeable_k, cw)
+        if G.pack_cards and G.pack_cards._banana_k then
+            scale_area(G.pack_cards, G.pack_cards._banana_k, cw)
+        end
+        if G.shop_jokers and G.shop_jokers._banana_k then
+            scale_area(G.shop_jokers, G.shop_jokers._banana_k, cw)
+            nudge_shop_prices(G.shop_jokers)
+        end
+        if G.shop_vouchers and G.shop_vouchers._banana_k then
+            scale_area(G.shop_vouchers, G.shop_vouchers._banana_k, cw)
+            nudge_shop_prices(G.shop_vouchers)
+        end
+        if G.shop_booster and G.shop_booster._banana_k then
+            scale_area(G.shop_booster, G.shop_booster._banana_k, cw)
+            nudge_shop_prices(G.shop_booster)
         end
     end
     -- Restore standard scale on cards that moved to G.play
@@ -740,9 +821,9 @@ local function sync_state_uiboxes(G, dt)
         end
     end
 
-    -- Main menu: logo and card on the top screen, the buttons and profile on the bottom screen
-    anchor_box(G.MAIN_MENU_UI, G.BANANA_BOTTOM_PANEL, "cm", 0, 0.6)
-    anchor_box(G.PROFILE_BUTTON, G.BANANA_BOTTOM_PANEL, "bli", 0.3, -0.5)
+    -- Main menu: logo and card on the top screen, bold 2-row menu and centered profile pill on the bottom screen
+    anchor_box(G.MAIN_MENU_UI, G.BANANA_BOTTOM_PANEL, "cm", 0, -0.75)
+    anchor_box(G.PROFILE_BUTTON, G.BANANA_BOTTOM_PANEL, "bmi", 0, -0.85)
 
     -- The HUD sidebar ends at the hinge
     clip_to_top(G.HUD)
@@ -906,10 +987,299 @@ function M.hook_controller(Controller)
     end
 end
 
+-- Zero-allocation scratch rect for enlarged card hitboxes
+local scaled_ct = { x = 0, y = 0, w = 0, h = 0, r = 0 }
+
+-- Hook Card:collides_with_point so enlarged cards (hand 1.5x, Jokers 1.45x, consumables 1.2x,
+-- shop 1.24x, packs 1.6x, collection grids) have touch/cursor hitboxes matching their drawn bounds.
+function M._install_card_hitbox_hook(CardClass)
+    if not CardClass or CardClass._banana_hitbox_hooked then return end
+    local orig = CardClass.collides_with_point
+    if type(orig) ~= "function" then return end
+    CardClass._banana_hitbox_hooked = true
+    CardClass.collides_with_point = function(self, point)
+        if cfg.enabled and self.VT then
+            local s = self.VT.scale
+            if s and s > 1.01 then
+                local T = self.CT or self.T
+                if T and T.w and T.h then
+                    local sw = T.w * s
+                    local sh = T.h * s
+                    scaled_ct.x = T.x + (T.w - sw) * 0.5
+                    scaled_ct.y = T.y + (T.h - sh) * 0.5
+                    scaled_ct.w = sw
+                    scaled_ct.h = sh
+                    scaled_ct.r = T.r or 0
+                    local saved = self.CT
+                    self.CT = scaled_ct
+                    local hit = orig(self, point)
+                    self.CT = saved
+                    return hit
+                end
+            end
+        end
+        return orig(self, point)
+    end
+end
+
+-- Build a balanced 2-row handheld main menu for the bottom touchscreen using Balatro's native buttons.
+local function build_handheld_main_menu(G)
+    local loc = _G.localize or function(k) return k end
+    local btn = _G.UIBox_button
+    local lang_sprite = nil
+    if not G.F_ENGLISH_ONLY and _G.Sprite and G.ASSET_ATLAS and G.ASSET_ATLAS["icons"] then
+        lang_sprite = _G.Sprite(0, 0, 0.78, 0.78, G.ASSET_ATLAS["icons"], { x = 2, y = 0 })
+        if lang_sprite.states and lang_sprite.states.drag then lang_sprite.states.drag.can = false end
+    end
+
+    local row2_nodes = {
+        btn({
+            button = "options",
+            colour = G.C.ORANGE,
+            minw = 4.9,
+            minh = 1.65,
+            label = { loc("b_options_cap") },
+            scale = 0.64,
+            col = true,
+        }),
+    }
+    if G.F_QUIT_BUTTON then
+        row2_nodes[#row2_nodes + 1] = { n = G.UIT.C, config = { align = "cm", minw = 0.22 }, nodes = {} }
+        row2_nodes[#row2_nodes + 1] = btn({
+            button = "quit",
+            colour = G.C.RED,
+            minw = 4.9,
+            minh = 1.65,
+            label = { loc("b_quit_cap") },
+            scale = 0.64,
+            col = true,
+        })
+    end
+    if not G.F_ENGLISH_ONLY then
+        row2_nodes[#row2_nodes + 1] = { n = G.UIT.C, config = { align = "cm", minw = 0.22 }, nodes = {} }
+        row2_nodes[#row2_nodes + 1] = {
+            n = G.UIT.C,
+            config = {
+                align = "cm",
+                padding = 0.16,
+                minw = 4.9,
+                minh = 1.65,
+                r = 0.1,
+                hover = true,
+                colour = _G.mix_colours and _G.mix_colours(G.C.WHITE, G.C.GREY, 0.2) or G.C.GREY,
+                button = "language_selection",
+                shadow = true,
+            },
+            nodes = {
+                lang_sprite and { n = G.UIT.O, config = { object = lang_sprite } } or nil,
+                lang_sprite and { n = G.UIT.B, config = { w = 0.12, h = 0.1 } } or nil,
+                {
+                    n = G.UIT.T,
+                    config = {
+                        text = (G.LANG and G.LANG.label) or "English",
+                        scale = 0.54,
+                        colour = G.C.UI.TEXT_LIGHT,
+                        shadow = true,
+                    },
+                },
+            },
+        }
+    end
+
+    return {
+        n = G.UIT.ROOT,
+        config = { align = "cm", colour = G.C.CLEAR },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm", padding = 0.24, r = 0.14, emboss = 0.1, colour = G.C.L_BLACK, mid = true },
+                nodes = {
+                    {
+                        n = G.UIT.R,
+                        config = { align = "cm", padding = 0.14 },
+                        nodes = {
+                            btn({
+                                id = "main_menu_play",
+                                button = (G.SETTINGS and not G.SETTINGS.tutorial_complete) and "start_run" or "setup_run",
+                                colour = G.C.BLUE,
+                                minw = 7.6,
+                                minh = 2.35,
+                                label = { loc("b_play_cap") },
+                                scale = 1.05,
+                                col = true,
+                                focus_args = { snap_to = true },
+                            }),
+                            { n = G.UIT.C, config = { align = "cm", minw = 0.26 }, nodes = {} },
+                            btn({
+                                id = "collection_button",
+                                button = "your_collection",
+                                colour = G.C.PALE_GREEN,
+                                minw = 7.6,
+                                minh = 2.35,
+                                label = { loc("b_collection_cap") },
+                                scale = 0.82,
+                                col = true,
+                            }),
+                        },
+                    },
+                    { n = G.UIT.R, config = { align = "cm", padding = 0.14 }, nodes = row2_nodes },
+                },
+            },
+        },
+    }
+end
+
 -- Install runtime hooks (called after love.load when mode == "dual")
 function M.install_hooks()
     if not cfg.enabled or hooks_installed then return end
     hooks_installed = true
+
+    -- 0. Eliminate vanilla's 30-tile lower-screen tail on vertical dynamic containers
+    --    (Shop, Blind Select, Round Eval, Booster Pack banners) so panels end cleanly with rounded borders.
+    if type(_G.UIBox_dyn_container) == "function" and not _G._banana_dyn_wrapped then
+        _G._banana_dyn_wrapped = true
+        local orig_dyn = _G.UIBox_dyn_container
+        _G.UIBox_dyn_container = function(inner_table, horizontal, colour_override, background_override, flipped, padding)
+            local def = orig_dyn(inner_table, horizontal, colour_override, background_override, flipped, padding)
+            if cfg.enabled and not horizontal and def and def.nodes and def.nodes[1] and def.nodes[1].nodes
+                and def.nodes[1].nodes[1] and def.nodes[1].nodes[1].config then
+                local inner_cfg = def.nodes[1].nodes[1].config
+                if inner_cfg.minh and inner_cfg.minh >= 20 then
+                    inner_cfg.minh = 0
+                    if not inner_cfg.padding or inner_cfg.padding < 0.12 then
+                        inner_cfg.padding = 0.12
+                    end
+                end
+            end
+            return def
+        end
+    end
+
+    -- 0b. Main Menu & Profile Button redesigned for the bottom touchscreen
+    if type(_G.create_UIBox_main_menu_buttons) == "function" and not _G._banana_main_menu_wrapped then
+        _G._banana_main_menu_wrapped = true
+        local orig_menu = _G.create_UIBox_main_menu_buttons
+        _G.create_UIBox_main_menu_buttons = function(...)
+            if cfg.enabled and _G.G and _G.UIBox_button then
+                return build_handheld_main_menu(_G.G)
+            end
+            return orig_menu(...)
+        end
+    end
+    if type(_G.create_UIBox_profile_button) == "function" and not _G._banana_profile_btn_wrapped then
+        _G._banana_profile_btn_wrapped = true
+        local orig_prof_btn = _G.create_UIBox_profile_button
+        _G.create_UIBox_profile_button = function(...)
+            return call_scaled_def(orig_prof_btn, L.menu_profile_k, ...)
+        end
+    end
+
+    -- 0c. Blind Select: trim each card's inner minh from 10 to 7.8 and scale uniformly for the bottom screen
+    if type(_G.create_UIBox_blind_choice) == "function" and not _G._banana_blind_choice_wrapped then
+        _G._banana_blind_choice_wrapped = true
+        local orig_bc = _G.create_UIBox_blind_choice
+        _G.create_UIBox_blind_choice = function(btype, run_info, ...)
+            if cfg.enabled and not run_info then
+                local def = orig_bc(btype, run_info, ...)
+                if def and def.config and type(def.config.minh) == "number" and def.config.minh >= 9 then
+                    def.config.minh = 7.8
+                end
+                scale_def(def, L.blind_k)
+                return def
+            end
+            return orig_bc(btype, run_info, ...)
+        end
+    end
+
+    -- 0d. Shop: scale shop card areas and buttons cleanly to fill the bottom touchscreen
+    if _G.G and _G.G.UIDEF and type(_G.G.UIDEF.shop) == "function" and not _G.G.UIDEF._banana_shop_wrapped then
+        _G.G.UIDEF._banana_shop_wrapped = true
+        local orig_shop = _G.G.UIDEF.shop
+        _G.G.UIDEF.shop = function(...)
+            if not cfg.enabled then return orig_shop(...) end
+            local G = _G.G
+            local cw, ch = G.CARD_W, G.CARD_H
+            G.CARD_W, G.CARD_H = cw * L.shop_k, ch * L.shop_k
+            local ok, res = pcall(orig_shop, ...)
+            G.CARD_W, G.CARD_H = cw, ch
+            if not ok then error(res, 0) end
+            if G.shop_jokers then G.shop_jokers._banana_k = L.shop_k end
+            if G.shop_vouchers then G.shop_vouchers._banana_k = L.shop_k end
+            if G.shop_booster then G.shop_booster._banana_k = L.shop_k end
+            if type(res) == "table" then scale_def(res, L.shop_k) end
+            return res
+        end
+    end
+
+    -- 0e. Overlays & menus: scale to fill the bottom touchscreen comfortably without clipping
+    local global_overlays = {
+        create_UIBox_options = L.options_k,
+        create_UIBox_settings = L.settings_k,
+        create_UIBox_your_collection = L.collection_k,
+        create_UIBox_game_over = L.game_over_k,
+        create_UIBox_current_hands = L.run_info_k,
+    }
+    for name, k in pairs(global_overlays) do
+        local orig = _G[name]
+        if type(orig) == "function" then
+            _G[name] = function(...)
+                return call_scaled_def(orig, k, ...)
+            end
+        end
+    end
+    if _G.G and _G.G.UIDEF then
+        local uidef_overlays = {
+            profile_select = L.profile_k,
+            profile_option = L.profile_k,
+            settings_tab = L.settings_k,
+            run_setup = L.run_setup_k,
+            run_setup_option = L.run_setup_k,
+            run_info = L.run_info_k,
+            current_blinds = L.run_info_k,
+            used_vouchers = L.run_info_k,
+            current_stake = L.run_info_k,
+        }
+        for name, k in pairs(uidef_overlays) do
+            local orig = _G.G.UIDEF[name]
+            if type(orig) == "function" then
+                _G.G.UIDEF[name] = function(...)
+                    return call_scaled_def(orig, k, ...)
+                end
+            end
+        end
+    end
+
+    -- 0f. Collection card grids: scale CardAreas and cards together so cards fill the grid crisply
+    for _, name in ipairs({
+        "create_UIBox_your_collection_jokers",
+        "create_UIBox_your_collection_tarots",
+        "create_UIBox_your_collection_planets",
+        "create_UIBox_your_collection_spectrals",
+        "create_UIBox_your_collection_boosters",
+        "create_UIBox_your_collection_vouchers",
+        "create_UIBox_your_collection_decks",
+    }) do
+        local orig = _G[name]
+        if type(orig) == "function" then
+            _G[name] = function(...)
+                if not cfg.enabled then return orig(...) end
+                local G = _G.G
+                local k = L.collection_cards_k
+                local cw, ch = G.CARD_W, G.CARD_H
+                G.CARD_W, G.CARD_H = cw * k, ch * k
+                local ok, res = pcall(orig, ...)
+                G.CARD_W, G.CARD_H = cw, ch
+                if not ok then error(res, 0) end
+                if G.your_collection then
+                    for i = 1, #G.your_collection do
+                        if G.your_collection[i] then G.your_collection[i]._banana_k = k end
+                    end
+                end
+                if type(res) == "table" then scale_def(res, k) end
+                return res
+            end
+        end
+    end
 
     -- Booster pack choosers are built around G.CARD_W / G.CARD_H: building them with both scaled makes the pack
     -- area and its UIBox L.pack_k times larger, and sync_hand_card_scales draws the cards to fill it.
@@ -925,6 +1295,32 @@ function M.install_hooks()
                 G.CARD_W, G.CARD_H = cw, ch
                 if not ok then error(res, 0) end
                 if G.pack_cards then G.pack_cards._banana_k = L.pack_k end
+                return res
+            end
+        end
+    end
+
+    -- Enlarged card/Joker hitboxes matching drawn bounds + clean Card:highlight button placement
+    if _G.Card then
+        M._install_card_hitbox_hook(_G.Card)
+        if type(_G.Card.highlight) == "function" and not _G.Card._banana_hl_wrapped then
+            _G.Card._banana_hl_wrapped = true
+            local orig_hl = _G.Card.highlight
+            _G.Card.highlight = function(self, is_highlighted)
+                local res = orig_hl(self, is_highlighted)
+                local G = _G.G
+                if cfg.enabled and G and self.children and self.children.use_button then
+                    if self.area == G.jokers or self.area == G.consumeables then
+                        -- Top-screen cards are operated via the bottom touch strip; hide the side badge that
+                        -- clips behind adjacent enlarged cards on the top dashboard.
+                        self.children.use_button:remove()
+                        self.children.use_button = nil
+                    elseif self.area == G.pack_cards and self.children.use_button.alignment then
+                        -- Offset USE/SELECT below the enlarged pack card's drawn bottom edge.
+                        local over = math.max(0, (self.T.scale or 1) - 1) * (self.T.h or 0) * 0.5
+                        self.children.use_button.alignment.offset.y = 0.65 + over
+                    end
+                end
                 return res
             end
         end

@@ -461,6 +461,88 @@ do
     assert_eq(seen_major, _G.G.BANANA_BOTTOM_ATTACH, "overlays anchored to the bottom screen")
     assert_eq(dual.bar_action("nonsense"), false, "unknown strip action refused")
 
+    -- 7. Final Polish regression tests: hitboxes, overflow removal, main menu, shop prices, card scaling
+    do
+        -- Enlarged card & Joker touch hitboxes match visible drawn bounds (VT.scale about center)
+        local FakeCard = {}
+        FakeCard.__index = FakeCard
+        function FakeCard:collides_with_point(pt)
+            local T = self.CT or self.T
+            return pt.x >= T.x and pt.x <= T.x + T.w and pt.y >= T.y and pt.y <= T.y + T.h
+        end
+        dual._install_card_hitbox_hook(FakeCard)
+
+        -- Card at (10, 20) with vanilla size 2x3, enlarged to 1.5x -> drawn bounds [9.5..12.5] x [19.25..23.75]
+        local big_hand_card = setmetatable({
+            T = { x = 10, y = 20, w = 2.0, h = 3.0, r = 0, scale = 1.5 },
+            VT = { x = 10, y = 20, w = 2.0, h = 3.0, r = 0, scale = 1.5 },
+        }, FakeCard)
+        big_hand_card.CT = big_hand_card.VT
+        assert_eq(big_hand_card:collides_with_point({ x = 9.6, y = 21.5 }), true, "1.5x hand card left rim hits")
+        assert_eq(big_hand_card:collides_with_point({ x = 12.4, y = 21.5 }), true, "1.5x hand card right rim hits")
+        assert_eq(big_hand_card:collides_with_point({ x = 11.0, y = 19.3 }), true, "1.5x hand card top rim hits")
+        assert_eq(big_hand_card:collides_with_point({ x = 11.0, y = 23.7 }), true, "1.5x hand card bottom rim hits")
+        assert_eq(big_hand_card:collides_with_point({ x = 9.4, y = 21.5 }), false, "outside 1.5x hand card left rim misses")
+        assert_eq(big_hand_card:collides_with_point({ x = 11.0, y = 23.85 }), false, "outside 1.5x hand card bottom rim misses")
+        assert_eq(big_hand_card.CT, big_hand_card.VT, "card CT restored after hitbox check")
+
+        -- 1.45x Joker (VT.scale = 0.95 * 1.45 = 1.3775) -> drawn x [9.6225..12.3775]
+        local big_joker = setmetatable({
+            T = { x = 10, y = 1, w = 2.0, h = 3.0, r = 0, scale = 0.95 * 1.45 },
+            VT = { x = 10, y = 1, w = 2.0, h = 3.0, r = 0, scale = 0.95 * 1.45 },
+        }, FakeCard)
+        big_joker.CT = big_joker.VT
+        assert_eq(big_joker:collides_with_point({ x = 9.7, y = 2.5 }), true, "1.45x Joker outer rim hits")
+        assert_eq(big_joker:collides_with_point({ x = 9.5, y = 2.5 }), false, "outside 1.45x Joker misses")
+
+        -- Standard 0.95x card keeps exact vanilla collision box
+        local std_card = setmetatable({
+            T = { x = 10, y = 20, w = 2.0, h = 3.0, r = 0, scale = 0.95 },
+            VT = { x = 10, y = 20, w = 2.0, h = 3.0, r = 0, scale = 0.95 },
+        }, FakeCard)
+        std_card.CT = std_card.VT
+        assert_eq(std_card:collides_with_point({ x = 9.9, y = 21.5 }), false, "0.95x card keeps vanilla bounds")
+        assert_eq(std_card:collides_with_point({ x = 10.5, y = 21.5 }), true, "0.95x card interior hits")
+
+        -- scale_def skips huge backdrop dim layers (>= 40) while scaling normal nodes and UIT.B spacers
+        local tree = {
+            n = _G.G.UIT.ROOT,
+            config = { minw = 100, minh = 57.5, padding = 0.1 },
+            nodes = {
+                { n = _G.G.UIT.R, config = { minw = 6, minh = 4, padding = 0.2 }, nodes = {
+                    { n = _G.G.UIT.B, config = { w = 1.0, h = 0.5 } },
+                    { n = _G.G.UIT.T, config = { text = "OK", scale = 0.5 } },
+                } },
+            },
+        }
+        dual._scale_def(tree, 1.25)
+        assert_eq(tree.config.minw, 100, "scale_def preserves huge backdrop minw >= 40")
+        assert_eq(tree.config.minh, 57.5, "scale_def preserves huge backdrop minh >= 40")
+        assert_eq(tree.nodes[1].config.minw, 7.5, "scale_def scales normal minw")
+        assert_eq(tree.nodes[1].nodes[1].config.w, 1.25, "scale_def scales UIT.B spacer w")
+        assert_eq(tree.nodes[1].nodes[2].config.scale, 0.625, "scale_def scales UIT.T text scale")
+
+        -- Collection cards built at scaled T.w are not double-scaled by on_update
+        local col_card_pre = { T = { w = cw * 1.18, h = 2.75 * 1.18, scale = 0.95 } }
+        local col_card_p2 = { T = { w = cw, h = 2.75, scale = 0.95 } }
+        _G.G.your_collection = { { cards = { col_card_pre, col_card_p2 }, _banana_k = 1.18 } }
+        dual.on_update(0.016)
+        assert_eq(col_card_pre.T.scale, 0.95, "pre-scaled collection card keeps 0.95 scale (no double-scale)")
+        assert_true(math.abs(col_card_p2.T.scale - 0.95 * 1.18) < 1e-6, "page-2 vanilla-width collection card scaled to 1.18x")
+        _G.G.your_collection = nil
+
+        -- Shop price tag nudged clear of enlarged booster pack top edge
+        local pack_price = { alignment = { offset = { x = 0, y = 0.3 } } }
+        local shop_pack = { T = { w = cw, h = 3.5, scale = 0.95 }, children = { price = pack_price } }
+        _G.G.shop_booster = { cards = { shop_pack }, _banana_k = 1.24 }
+        dual.on_update(0.016)
+        assert_true(pack_price.alignment.offset.y < 0.0, "enlarged shop booster price tag lifted above card edge")
+        local y_after_once = pack_price.alignment.offset.y
+        dual.on_update(0.016)
+        assert_eq(pack_price.alignment.offset.y, y_after_once, "shop price nudge applied only once (idempotent)")
+        _G.G.shop_booster = nil
+    end
+
     _G.UIBox = nil
     _G.localize = nil
     _G.EventManager = nil
