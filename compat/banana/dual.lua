@@ -29,6 +29,7 @@ local M = {}
 
 local cfg = {
     enabled = false,
+    top_touch = false,       -- true on original RG DS (both panels touch): top-panel taps are swallowed+counted, never actuated invisibly
     half_res_bg = true,      -- Render swirling background shader at 512x768 (4x fewer frag invocations)
     bypass_crt_when_off = true, -- Skip redundant 1024x1536 CRT shader pass when CRT == 0 & bloom <= 1
     hand_card_scale = 1.5,   -- Enlarged playing hand card scale (default Balatro is 0.95 -> +58% linear)
@@ -58,6 +59,7 @@ local touch_state = {
     y = 0,
     mouse_touch_seen = false,
     total_presses = 0,
+    top_swallowed = 0,
 }
 
 -- Cached state for hooks
@@ -72,6 +74,7 @@ function M.configure(opts)
     if opts.half_res_bg ~= nil then cfg.half_res_bg = not not opts.half_res_bg end
     if opts.bypass_crt_when_off ~= nil then cfg.bypass_crt_when_off = not not opts.bypass_crt_when_off end
     if opts.hand_card_scale then cfg.hand_card_scale = tonumber(opts.hand_card_scale) or 1.5 end
+    if opts.top_touch ~= nil then cfg.top_touch = not not opts.top_touch end
 end
 
 function M.is_enabled()
@@ -88,6 +91,7 @@ function M.get_stats()
         half_res_bg = cfg.half_res_bg,
         bypass_crt_when_off = cfg.bypass_crt_when_off,
         touch_presses = touch_state.total_presses,
+        top_touch_swallowed = touch_state.top_swallowed,
         strip_rebuilds = M.get_strip_rebuilds and M.get_strip_rebuilds() or 0,
     }
 end
@@ -98,6 +102,7 @@ local function update_geometry(w, h, px_per_tile)
     geom.total_h_px = h
     geom.panel_h_px = math.floor(h * 0.5)
     geom.px_per_tile = px_per_tile
+    geom.strip_h_tiles = math.max(0.72, 34 / px_per_tile)
     geom.top_h_tiles = geom.panel_h_px / px_per_tile
     geom.bot_y_tiles = geom.top_h_tiles
     geom.bot_h_tiles = (h - geom.panel_h_px) / px_per_tile
@@ -659,7 +664,14 @@ end
 local STRIP_H = 0.72
 local STRIP_W = 20.6
 
+-- Touch targets have a physical floor (~34px) regardless of panel size: on the
+-- RG DS (640x960, ~29px/tile) the Plus-tuned 0.72 tiles would be only ~21px tall.
+local function strip_h_tiles()
+    return geom.strip_h_tiles or STRIP_H
+end
+
 local function build_strip_def(G, can_use)
+    local SH = strip_h_tiles()
     local sel_card, sel_kind, sel_idx = get_selected_top_card(G)
     local jcards = G.jokers.cards
     local ccards = G.consumeables and G.consumeables.cards or {}
@@ -673,14 +685,14 @@ local function build_strip_def(G, can_use)
     local jn = #jcards
     local jnodes = {}
     if jn == 0 then
-        jnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = jok_w - 0.3, minh = STRIP_H }, nodes = {
+        jnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = jok_w - 0.3, minh = SH }, nodes = {
             { n = G.UIT.T, config = { text = "-", scale = 0.36, colour = G.C.UI.TEXT_INACTIVE } } } }
     else
         local w = math.min(2.4, (jok_w - 0.25 - 0.08 * (jn - 1)) / jn)
         for i = 1, jn do
             local c = jcards[i]
             jnodes[#jnodes + 1] = strip_button(G, w >= 1.25 and card_name(c) or tostring(i), joker_colour(G, c),
-                "select_joker", c, i, w, STRIP_H, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
+                "select_joker", c, i, w, SH, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
         end
     end
     local jlim = (G.jokers.config and G.jokers.config.card_limit) or jn
@@ -688,14 +700,14 @@ local function build_strip_def(G, can_use)
     local cn = #ccards
     local cnodes = {}
     if cn == 0 then
-        cnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = cons_w - 0.3, minh = STRIP_H }, nodes = {
+        cnodes[1] = { n = G.UIT.C, config = { align = "cm", minw = cons_w - 0.3, minh = SH }, nodes = {
             { n = G.UIT.T, config = { text = "-", scale = 0.36, colour = G.C.UI.TEXT_INACTIVE } } } }
     else
         local w = math.min(1.9, (cons_w - 0.25 - 0.08 * (cn - 1)) / cn)
         for i = 1, cn do
             local c = ccards[i]
             cnodes[#cnodes + 1] = strip_button(G, w >= 1.25 and card_name(c) or tostring(i), consumeable_colour(G, c),
-                "select_consumeable", c, i, w, STRIP_H, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
+                "select_consumeable", c, i, w, SH, true, c == sel_card, w >= 1.25 and 0.3 or 0.36)
         end
     end
     local clim = (G.consumeables and G.consumeables.config and G.consumeables.config.card_limit) or cn
@@ -705,10 +717,11 @@ local function build_strip_def(G, can_use)
     if sel_card then
         local area = sel_card.area
         local n = (area and area.cards) and #area.cards or 0
-        anodes[#anodes + 1] = strip_button(G, "<", G.C.BLUE, "move_left", sel_card, sel_idx, 0.8, STRIP_H, sel_idx > 1, false, 0.45)
-        anodes[#anodes + 1] = strip_button(G, ">", G.C.BLUE, "move_right", sel_card, sel_idx, 0.8, STRIP_H, sel_idx < n, false, 0.45)
+        local pill_w = math.max(0.8, 34 / (geom.px_per_tile or 46.5))
+        anodes[#anodes + 1] = strip_button(G, "<", G.C.BLUE, "move_left", sel_card, sel_idx, pill_w, SH, sel_idx > 1, false, 0.45)
+        anodes[#anodes + 1] = strip_button(G, ">", G.C.BLUE, "move_right", sel_card, sel_idx, pill_w, SH, sel_idx < n, false, 0.45)
         if sel_kind == "consumeable" then
-            anodes[#anodes + 1] = strip_button(G, loc("b_use"), G.C.RED, "use", sel_card, sel_idx, 1.5, STRIP_H, can_use, false)
+            anodes[#anodes + 1] = strip_button(G, loc("b_use"), G.C.RED, "use", sel_card, sel_idx, 1.5, SH, can_use, false)
         end
         local can_sell = not (sel_card.ability and sel_card.ability.eternal)
         if sel_card.can_sell_card then
@@ -716,11 +729,11 @@ local function build_strip_def(G, can_use)
             if ok then can_sell = r end
         end
         anodes[#anodes + 1] = strip_button(G, loc("b_sell") .. " $" .. tostring(sel_card.sell_cost or 0), G.C.GREEN,
-            "sell", sel_card, sel_idx, 1.75, STRIP_H, not not can_sell, false)
+            "sell", sel_card, sel_idx, 1.75, SH, not not can_sell, false)
     else
-        anodes[#anodes + 1] = strip_button(G, loc("b_run_info_1") .. " " .. loc("b_run_info_2"), G.C.RED, "run_info", nil, 0, 2.0, STRIP_H, true, false, 0.32)
-        anodes[#anodes + 1] = strip_button(G, loc("b_deck"), G.C.BLUE, "deck", nil, 0, 1.6, STRIP_H, true, false, 0.32)
-        anodes[#anodes + 1] = strip_button(G, loc("b_options"), G.C.ORANGE, "options", nil, 0, 2.0, STRIP_H, true, false, 0.32)
+        anodes[#anodes + 1] = strip_button(G, loc("b_run_info_1") .. " " .. loc("b_run_info_2"), G.C.RED, "run_info", nil, 0, 2.0, SH, true, false, 0.32)
+        anodes[#anodes + 1] = strip_button(G, loc("b_deck"), G.C.BLUE, "deck", nil, 0, 1.6, SH, true, false, 0.32)
+        anodes[#anodes + 1] = strip_button(G, loc("b_options"), G.C.ORANGE, "options", nil, 0, 2.0, SH, true, false, 0.32)
     end
 
     return { n = G.UIT.ROOT, config = { align = "cm", colour = G.C.DYN_UI.MAIN, emboss = 0.05, r = 0.1, padding = 0.08, minw = STRIP_W }, nodes = {
@@ -728,7 +741,7 @@ local function build_strip_def(G, can_use)
         { n = G.UIT.C, config = { minw = 0.08 }, nodes = {} },
         strip_group(G, loc("b_stat_consumables") .. "  " .. cn .. "/" .. clim, cnodes, cons_w),
         { n = G.UIT.C, config = { minw = 0.08 }, nodes = {} },
-        { n = G.UIT.C, config = { align = "cm", padding = 0.05, r = 0.1, colour = G.C.DYN_UI.BOSS_DARK, minw = actions_w, minh = STRIP_H + 0.42 }, nodes = {
+        { n = G.UIT.C, config = { align = "cm", padding = 0.05, r = 0.1, colour = G.C.DYN_UI.BOSS_DARK, minw = actions_w, minh = SH + 0.42 }, nodes = {
             { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = anodes },
         } },
     } }
@@ -887,15 +900,33 @@ local function poll_raw_touch(G)
         return
     end
     local touches = love.touch.getTouches()
-    local first_id = touches and touches[1] or nil
-    if first_id then
-        local tx, ty = love.touch.getPosition(first_id)
+    if touches and touches[1] then
+        -- Follow the primary finger by ID: if it lifts while another finger
+        -- remains down, hand over without re-pressing (single-pointer game).
+        local id = touch_state.active_id
+        local present = false
+        for i = 1, #touches do
+            if touches[i] == id then present = true break end
+        end
+        if not present then id = touches[1] end
+        local tx, ty = love.touch.getPosition(id)
         if tx and ty then
+            -- Original RG DS: the top panel is also a touchscreen, but top-screen
+            -- cards have no use_button here (the bottom strip owns them). Swallow
+            -- top-panel taps instead of actuating cards invisibly under the finger.
+            if cfg.top_touch and ty < geom.panel_h_px then
+                if touch_state.active_id ~= id then
+                    touch_state.top_swallowed = touch_state.top_swallowed + 1
+                    touch_state.active_id = id
+                end
+                return
+            end
             touch_state.x = tx
             touch_state.y = ty
-            if touch_state.active_id ~= first_id then
-                touch_state.active_id = first_id
-                if not touch_state.mouse_touch_seen then
+            if touch_state.active_id ~= id then
+                local was_active = touch_state.active_id ~= nil
+                touch_state.active_id = id
+                if not was_active and not touch_state.mouse_touch_seen then
                     touch_state.total_presses = touch_state.total_presses + 1
                     G.CONTROLLER:set_HID_flags("touch")
                     G.CONTROLLER.cursor_position.x = tx

@@ -19,6 +19,23 @@ JOBS="$(nproc 2>/dev/null || echo 4)"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+# Pinned SHA-256 for every tarball whose contents reach the shipped binary.
+# Verified against the BananaLinux buildroot download cache 2026-12-28.
+verify_tarball() {
+    _file="$1"; _want="$2"
+    [ -f "$_file" ] || die "missing tarball: $_file"
+    _got="$(sha256sum "$_file" | cut -d' ' -f1)"
+    [ "$_got" = "$_want" ] || die "SHA256 mismatch for $_file (got $_got, want $_want)"
+}
+verify_tarball "$BR_DL/sdl2/SDL2-2.32.10.tar.gz"       5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+verify_tarball "$BR_DL/openal/openal-1.24.3.tar.gz"    7e1fecdeb45e7f78722b776c5cf30bd33934b961d7fd2a11e0494e064cc631ce
+verify_tarball "$BR_DL/freetype/freetype-2.14.3.tar.xz" 36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+verify_tarball "$BR_DL/libogg/libogg-1.3.6.tar.xz"     5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061
+verify_tarball "$BR_DL/libvorbis/libvorbis-1.3.7.tar.xz" b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b
+verify_tarball "$BR_DL/libtheora/libtheora-1.2.0.tar.xz" ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec
+verify_tarball "$BR_DL/libzlib/zlib-1.3.2.tar.xz"      d7a0654783a4da529d1bb793b7ad9c3318020af77667bcae35f95d0e42a792f3
+echo "==> Tarball SHA-256 pins verified"
+
 [ -d "$SYSROOT/usr/lib" ] || die "BananaOS sysroot missing at $SYSROOT"
 [ -x "$TOOLCHAIN/bin/aarch64-linux-gcc" ] || die "Bootlin toolchain missing at $TOOLCHAIN"
 [ -d "$SRC/LuaJIT" ] || die "LuaJIT source missing at $SRC/LuaJIT"
@@ -42,7 +59,7 @@ mkdir -p "$HDR_TMP"
 
 # SDL2 2.32.10 headers
 if [ ! -f "$STAGE/include/SDL2/SDL.h" ]; then
-    tar -xf "$BR_DL/sdl2/SDL2-2.32.10.tar.gz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/sdl2/SDL2-2.32.10.tar.gz" -C "$HDR_TMP"
     mkdir -p "$STAGE/include/SDL2"
     cp -a "$HDR_TMP"/SDL2-2.32.10/include/*.h "$STAGE/include/SDL2/"
     # Generate minimal SDL_config.h suitable for Linux AArch64 glibc
@@ -88,20 +105,20 @@ fi
 # OpenAL 1.24.3 headers
 if [ ! -f "$STAGE/include/AL/al.h" ]; then
     mkdir -p "$HDR_TMP/openal" "$STAGE/include/AL"
-    tar -xf "$BR_DL/openal/openal-1.24.3.tar.gz" -C "$HDR_TMP/openal" --strip-components=1
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/openal/openal-1.24.3.tar.gz" -C "$HDR_TMP/openal" --strip-components=1
     cp -a "$HDR_TMP"/openal/include/AL/*.h "$STAGE/include/AL/"
 fi
 
 # FreeType 2.14.3 headers
 if [ ! -f "$STAGE/include/freetype2/ft2build.h" ]; then
-    tar -xf "$BR_DL/freetype/freetype-2.14.3.tar.xz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/freetype/freetype-2.14.3.tar.xz" -C "$HDR_TMP"
     mkdir -p "$STAGE/include/freetype2"
     cp -a "$HDR_TMP"/freetype-2.14.3/include/* "$STAGE/include/freetype2/"
 fi
 
 # libogg 1.3.6 headers
 if [ ! -f "$STAGE/include/ogg/ogg.h" ]; then
-    tar -xf "$BR_DL/libogg/libogg-1.3.6.tar.xz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/libogg/libogg-1.3.6.tar.xz" -C "$HDR_TMP"
     mkdir -p "$STAGE/include/ogg"
     cp -a "$HDR_TMP"/libogg-1.3.6/include/ogg/*.h "$STAGE/include/ogg/"
     cat > "$STAGE/include/ogg/config_types.h" <<'EOF'
@@ -121,21 +138,21 @@ fi
 
 # libvorbis 1.3.7 headers
 if [ ! -f "$STAGE/include/vorbis/vorbisfile.h" ]; then
-    tar -xf "$BR_DL/libvorbis/libvorbis-1.3.7.tar.xz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/libvorbis/libvorbis-1.3.7.tar.xz" -C "$HDR_TMP"
     mkdir -p "$STAGE/include/vorbis"
     cp -a "$HDR_TMP"/libvorbis-1.3.7/include/vorbis/*.h "$STAGE/include/vorbis/"
 fi
 
 # libtheora 1.2.0 headers
 if [ ! -f "$STAGE/include/theora/theoradec.h" ]; then
-    tar -xf "$BR_DL/libtheora/libtheora-1.2.0.tar.xz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/libtheora/libtheora-1.2.0.tar.xz" -C "$HDR_TMP"
     mkdir -p "$STAGE/include/theora"
     cp -a "$HDR_TMP"/libtheora-1.2.0/include/theora/*.h "$STAGE/include/theora/"
 fi
 
 # zlib 1.3.2 headers
 if [ ! -f "$STAGE/include/zlib.h" ]; then
-    tar -xf "$BR_DL/libzlib/zlib-1.3.2.tar.xz" -C "$HDR_TMP"
+    tar -xf --no-same-owner --no-same-permissions "$BR_DL/libzlib/zlib-1.3.2.tar.xz" -C "$HDR_TMP"
     cp "$HDR_TMP"/zlib-1.3.2/zlib.h "$STAGE/include/"
     sed 's/#ifdef Z_PREFIX/#ifdef Z_PREFIX/' "$HDR_TMP"/zlib-1.3.2/zconf.h.in > "$STAGE/include/zconf.h"
 fi

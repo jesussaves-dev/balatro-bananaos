@@ -173,6 +173,36 @@ do
     assert_eq(fakeG.F_SWAP_AB_PIPS, false, "swap_ab=false clears F_SWAP_AB_PIPS")
     assert_eq(fakeG.button_mapping.a, nil, "swap_ab=false clears button_mapping.a")
     assert_eq(fakeG.button_mapping.b, nil, "swap_ab=false clears button_mapping.b")
+
+    -- Quit chord: SELECT+START must be HELD for quit_chord_hold before it
+    -- fires, exactly once per hold (regression: previously instant on press).
+    -- Driven through the real gamepad hooks installed by install_hooks.
+    input.configure({ board = "rgds-plus" })
+    local quits = 0
+    local saved_love = _G.love
+    _G.love = {
+        event = { quit = function() quits = quits + 1 end },
+        gamepadpressed = function() end,
+        gamepadreleased = function() end,
+        focus = function() end,
+    }
+    input.install_hooks()
+    _G.love.gamepadpressed(nil, "back")
+    _G.love.gamepadpressed(nil, "start")
+    input.on_update(0.4)
+    assert_eq(quits, 0, "quit chord does not fire at 0.4s of 0.8s hold")
+    input.on_update(0.4)
+    assert_eq(quits, 1, "quit chord fires once at full 0.8s hold")
+    input.on_update(0.4)
+    assert_eq(quits, 1, "quit chord does not re-fire while still held")
+    _G.love.gamepadreleased(nil, "start")
+    _G.love.gamepadpressed(nil, "start")
+    input.on_update(0.8)
+    assert_eq(quits, 2, "quit chord re-arms after release and fires again")
+    _G.love.gamepadreleased(nil, "back")
+    _G.love.gamepadreleased(nil, "start")
+    input.on_update(0.016)
+    _G.love = saved_love
 end
 
 -- 5. Diagnostics JSON encoding check
@@ -305,6 +335,16 @@ do
     assert_eq(geom.total_w_px, 1024, "dual resize total_w=1024")
     assert_eq(geom.total_h_px, 1536, "dual resize total_h=1536 (not clamped to 1024)")
     assert_true(geom.top_h_tiles > 16.0 and geom.top_h_tiles < 17.0, "top panel height ~16.5 tiles")
+    assert_true(geom.strip_h_tiles >= 0.72 and geom.strip_h_tiles < 0.74, "strip height ~0.72 tiles at 1024px (34px floor ≈ 0.73)")
+
+    -- RG DS size (640x960): px_per_tile ≈ 29, so the 34px physical floor must
+    -- raise the strip well above the Plus-tuned 0.72 tiles (~21px otherwise).
+    dual.on_resize(640, 960)
+    local geom_small = dual.get_geometry()
+    assert_true(geom_small.px_per_tile > 28 and geom_small.px_per_tile < 31, "640px width gives ~29px/tile")
+    assert_true(geom_small.strip_h_tiles * geom_small.px_per_tile >= 34, "strip >= 34px tall at RG DS size")
+    assert_true(geom_small.strip_h_tiles > 1.0, "strip taller than 0.72 tiles at RG DS size")
+    dual.on_resize(1024, 1536)
     assert_true(_G.G.BANANA_BOTTOM_ATTACH ~= nil, "BANANA_BOTTOM_ATTACH created")
     assert_true(_G.G.BANANA_BOTTOM_ATTACH.T.y > geom.bot_y_tiles, "BANANA_BOTTOM_ATTACH inside bottom screen")
 

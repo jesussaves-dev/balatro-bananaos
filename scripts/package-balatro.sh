@@ -28,20 +28,49 @@ trap 'rm -rf "$STAGE"' EXIT
 
 echo "==> [1/4] Verifying and extracting purchased Balatro.exe (read-only source)"
 python3 - "$STEAM_EXE" "$STAGE/game" <<'PYEOF'
-import sys, zipfile, os
-
+import sys, zipfile, os, shutil
+# Same validation contract as installer/balatro_setup.py (keep in sync):
+# preflight caps + path/dup/type/banana-namespace rejection, streamed extract.
 src, dst = sys.argv[1], sys.argv[2]
 os.makedirs(dst, exist_ok=True)
+MAX_ENTRIES, MAX_TOTAL = 4096, 512 * 1024 * 1024
+def fail(m): sys.exit(f"Invalid Balatro archive: {m}")
 with zipfile.ZipFile(src, "r") as z:
-    names = set(z.namelist())
+    infos = z.infolist()
+    if len(infos) > MAX_ENTRIES: fail(f"{len(infos)} entries (limit {MAX_ENTRIES})")
+    seen, total = set(), 0
+    for i in infos:
+        raw = i.filename
+        if "\\" in raw or ":" in raw or "\x00" in raw: fail(f"unsafe path {raw!r}")
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if raw.startswith("/") or not parts or any(p == ".." for p in parts): fail(f"unsafe path {raw!r}")
+        norm = "/".join(parts)
+        if norm in seen: fail(f"duplicate path {raw!r}")
+        seen.add(norm)
+        if parts[0] == "banana": fail("archive carries reserved banana/ files")
+        if i.create_system == 3 and ((i.external_attr >> 16) & 0o170000) not in (0, 0o100000, 0o040000):
+            fail(f"non-regular entry {raw!r}")
+        total += i.file_size
+        if total > MAX_TOTAL: fail(f"unpacks beyond {MAX_TOTAL >> 20} MiB")
     for req in ("conf.lua", "main.lua", "game.lua", "globals.lua"):
-        if req not in names:
-            sys.exit(f"Invalid Balatro archive: missing {req}")
-    bad = z.testzip()
-    if bad is not None:
-        sys.exit(f"Corrupt zip member in source archive: {bad}")
-    z.extractall(dst)
-print(f"    Extracted {len(names)} verified entries from {os.path.basename(src)}")
+        if req not in seen: fail(f"missing {req}")
+    dst_real = os.path.realpath(dst)
+    written = 0
+    for i in infos:
+        parts = [p for p in i.filename.split("/") if p not in ("", ".")]
+        target = os.path.realpath(os.path.join(dst, *parts))
+        if target != dst_real and not target.startswith(dst_real + os.sep): fail(f"unsafe path {i.filename!r}")
+        if i.filename.endswith("/"):
+            os.makedirs(target, exist_ok=True); continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with z.open(i, "r") as s, open(target, "wb") as o:
+            while True:
+                c = s.read(1 << 20)
+                if not c: break
+                written += len(c)
+                if written > MAX_TOTAL: fail("unpacks beyond cap while streaming (corrupt?)")
+                o.write(c)
+    print(f"    Extracted {len(seen)} verified entries from {os.path.basename(src)}")
 PYEOF
 
 echo "==> [2/4] Injecting independent BananaOS compatibility layer (compat/banana/)"
@@ -58,7 +87,8 @@ with open(conf_path, "r", encoding="utf-8") as f:
     conf = f.read()
 
 hook_conf = '\tpcall(function() require("banana.init").on_conf(t) end)\n'
-if "banana.init" not in conf:
+# Match the actual hook call, not any mention of the string (CRC/seeding-safe).
+if 'require("banana.init").on_conf' not in conf:
     m = re.search(r'(function\s+love\.conf\s*\(\s*t\s*\).*?)(end\s*)$', conf, re.S)
     if not m:
         sys.exit("Could not locate love.conf(t) ... end in conf.lua")
@@ -70,7 +100,7 @@ with open(main_path, "r", encoding="utf-8") as f:
     main = f.read()
 
 hook_main = '\n-- BananaOS native compatibility layer\nrequire("banana.init").on_main()\n'
-if "banana.init" not in main:
+if 'require("banana.init").on_main()' not in main:
     main = main + hook_main
     with open(main_path, "w", encoding="utf-8") as f:
         f.write(main)
@@ -91,6 +121,8 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslev
         files.sort()
         for fn in files:
             full = os.path.join(root, fn)
+            if os.path.islink(full):
+                sys.exit(f"Refusing to pack symlinked file: {full}")
             rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
             z.write(full, rel)
 print(f"    Wrote {out_zip} ({os.path.getsize(out_zip) // (1024*1024)} MiB)")
@@ -103,6 +135,9 @@ cp "$OUT_ARCHIVE" "$BUNDLE_DIR/app/balatro-banana.love"
 cp "$ROOT/runtime/alsoft.conf" "$BUNDLE_DIR/app/alsoft.conf"
 cp "$ROOT/launcher/balatro-banana.sh" "$BUNDLE_DIR/app/launch.sh"
 chmod +x "$BUNDLE_DIR/app/launch.sh"
+mkdir -p "$BUNDLE_DIR/app/LICENSES"
+cp "$ROOT/.cache/src/love-11.5/license.txt" "$BUNDLE_DIR/app/LICENSES/LOVE-license.txt"
+cp "$ROOT/.cache/src/LuaJIT/COPYRIGHT" "$BUNDLE_DIR/app/LICENSES/LUAJIT-COPYRIGHT.txt"
 
 if [ -x "$LOVE_BIN" ]; then
     cp "$LOVE_BIN" "$BUNDLE_DIR/app/bin/love-banana"
@@ -119,4 +154,14 @@ EOF
 chmod +x "$BUNDLE_DIR/ports/Balatro-Native.sh"
 
 sha256sum "$OUT_ARCHIVE" > "$BUNDLE_DIR/SHA256SUMS.local"
+# Loud marker: this bundle contains the proprietary game and must never be
+# uploaded as the Store package. The distributable payload is built by
+# scripts/build-store-package.sh and contains no game files at all.
+cat > "$BUNDLE_DIR/DO-NOT-UPLOAD-PROPRIETARY.txt" <<'EOF'
+DO NOT UPLOAD. This bundle contains the player's proprietary Balatro game
+files (balatro-banana.love) built from a purchased Steam copy.
+For the BananaOS Store use scripts/build-store-package.sh output instead;
+it ships runtime + compat layer only and builds the game on-device from
+the player's own Balatro.exe.
+EOF
 echo "==> Package complete. Proprietary files remain strictly local (gitignored)."

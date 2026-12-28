@@ -201,3 +201,40 @@ Developed on a separate branch (`feat/dual-screen`) preserving the stable single
     - Scaled `Shop` (`1.24x`) and `Blind Select` (`1.24x`, uniform card height) to fill the bottom touchscreen, nudged shop price tags clear of enlarged booster packs, and centered non-hand booster packs vertically.
     - Hid the overlapping side `use_button` on top-screen Jokers/Consumables (operated via the bottom touch strip) and offset `USE`/`SELECT` below enlarged booster pack cards.
     - Hooked `Card:collides_with_point` with a zero-allocation scratch rect so enlarged cards and Jokers (`VT.scale > 1.01`) match their visible drawn bounds for touch and cursor hit-testing.
+
+## 10. Free Store Distribution: On-Device Build, Hardening & Licensing Gates (2026-12-28)
+
+### 10.1 Distribution design (no proprietary payload)
+The Store package (`scripts/build-store-package.sh`, asset `balatro-banana-<VERSION>-bananaos-aarch64.tar.gz`) ships **only** free components: `bin/love-banana`, `compat/banana/*.lua`, `installer/balatro_setup.py`, `launch.sh`, `alsoft.conf`, `LICENSES/`, `app.json`, `VERSION`. Zero Balatro code/assets. The builder fails closed on (a) any `.love/.exe/.dll/.jkr` file and (b) any deviation from the exact expected-file allowlist. `app.json` `keep` preserves the on-device-built `balatro-banana.love`, its stamp, and the player's `Balatro.exe` across Store updates. The local sideload bundle from `scripts/package-balatro.sh` DOES contain the game and is marked `DO-NOT-UPLOAD-PROPRIETARY.txt` — never upload it.
+
+On first launch (and whenever the source changes) the launcher runs `installer/balatro_setup.py`, which builds `balatro-banana.love` on-device from the player's own purchased files (`Balatro.exe` fused zip, `.love`, or unpacked folder; search incl. app dir, `/data/balatro/`, PortMaster paths, `BANANA_BALATRO_EXE`). Runs are serialized with `flock`, temp files are per-PID, writes are atomic (`os.replace`), and failures exit loudly (2 no-source / 3 invalid / 4 I/O) — the launcher never silently runs a stale archive without an `ERROR` log line. Source-change detection: mtime fast path, then SHA-256 stamp (`game-source.sha256`).
+
+### 10.2 Security hardening applied this pass
+- Zip handling (installer + host packager, same contract): preflight rejection of absolute/drive/backslash/`..`/`.` paths, duplicates, non-regular entries (symlink/hardlink/device unix modes), and the reserved `banana/` namespace; 4096-entry / 512 MiB caps enforced in preflight AND during streamed extraction. Folder sources: caps enforced, symlinks refused. Symlinked files refused at pack time.
+- Launcher: `/tmp/balatro-diag.env` is parsed with a strict allowlist (regular file, not symlink, owned by caller; fixed key set; values exclude `/ $ \` ; | &` and whitespace) — never sourced. Exec-path overrides (`LOVE_BIN`, game archive, `ALSOFT_CFG`) are honoured only under the app dir. `LD_PRELOAD`/`LD_AUDIT` unset. Panel-off writes restricted to `/sys/class/backlight/*` without `..`. Save/log dir overrides refuse `..`; save-dir creation failure is fatal.
+- Runtime build: SHA-256 pins for all seven tarballs from the BananaLinux buildroot cache (verified 2026-12-28), fail-closed before extraction; tarballs extracted with `--no-same-owner --no-same-permissions`. (LuaJIT/LÖVE source trees in `.cache/src` are not yet hash-pinned — record git revs in provenance before release.)
+- `.gitignore`: case variants and loose unpacked game trees at repo root are ignored; the suite's git guard asserts zero proprietary files are visible to Git.
+
+### 10.3 RG DS (non-Plus) & control fixes
+- Board-based panel defaults (RG DS 640×480, Plus 1024×768) in launcher and `init.lua`.
+- Touch strip has a 34px physical floor (`geom.strip_h_tiles`): at RG DS ~29px/tile the strip is ~1.17 tiles instead of ~21px. RG DS top touchscreen taps are swallowed+counted (its GT911 is inverted in DTS; top cards are operated from the bottom strip by design) instead of actuating hidden controls.
+- Quit chord (SELECT+START) now requires a 0.8s continuous hold, fires once per hold, re-arms on release, and clears on focus loss. Previously it quit instantly on press.
+- Raw touch polling follows the primary finger by ID with handover on lift (no spurious re-press).
+
+### 10.4 Verification (this pass, host evidence only)
+- `python3 tests/test_installer.py`: **15/15** (synthetic fused exe, idempotence, `--force` rebuild, zip-slip/duplicate/`banana/`-namespace/backslash rejection, missing-member, folder source).
+- `luajit tests/test_compat.lua`: **143/143** (incl. quit-chord hold semantics, RG DS-size strip height, Plus-size strip unchanged).
+- `./tests/run-all-tests.sh`: **PASS** — shell syntax, installer tests, real packager run against the Steam exe, ARM64 QEMU compat, desktop soak (exit 0, 0 errors).
+- `./scripts/build-store-package.sh 1.0.0`: payload allowlist verified; tarball + `.sha256` written; stage audited (no `.love/.exe/.dll/.jkr`).
+- Dual visual tour (`out/visual/resume-check/`, 25 shots, exit 0): strip sits clear of the hand; menu/profile layout intact.
+- Hardware: **not re-verified this pass** (device unreachable on LAN). Still pending owner confirmation: physical touch (both panels), speaker audio from banana-ui launch, D-pad/Nintendo ABXY, lid suspend/resume, RG DS non-Plus hardware, 30 min human play. A short dual soak via the Store-layout deploy is the next hardware step.
+
+### 10.5 Licensing — publish blockers (do NOT publish until cleared)
+Reviewed 2026-12-28 (independent security/licensing review). The ship-as-designed package is legally sound (no Balatro bytes redistributed; build is local from the player's files), but publication is blocked on:
+1. **Publisher permission**: obtain the actual Balatro EULA and written confirmation from Playstack/LocalThunk for (a) local on-device modification/repackaging of purchased files, (b) running them on a non-Steam handheld, (c) Balatro name/branding in the Store listing (listing must carry the unofficial/not-affiliated disclaimer already in `README-FIRST-LAUNCH.txt`). Do not use extracted art/screenshots as Store icon/listing images without permission.
+2. **Wuff license**: the bundled Wuff source has no license header in the LÖVE tree; confirm upstream terms with the LÖVE project.
+3. **Provenance**: record LuaJIT/LÖVE source git revs; ship the glslang BSD text in full (currently holder notices + conditions summarized in `THIRD-PARTY-NOTICES.txt`).
+Shipped notices now include LÖVE's full `license.txt`, LuaJIT's `COPYRIGHT` verbatim (incl. bundled Lua notice), PhysicsFS/ddsparse zlib attributions, glslang holder list, and dynamic-link notes (SDL2/OpenAL Soft/FreeType FTL/vorbis/theora/zlib from BananaOS `/usr/lib`, not redistributed; mpg123/ENet noted as not enabled).
+
+### 10.6 Store catalog entry (draft)
+See `docs/store-catalog-entry.json` — draft for the BananaOS `store/catalog.json` (separate repo; maintainer-owned, not committed from here). Package root `.`, dest `/storage/.config/rocknixds/balatrobanana` (BananaOS maps to `/data/store/apps/balatrobanana`), check `bin/love-banana`, `version_file: VERSION`, keep-list for on-device-built files.

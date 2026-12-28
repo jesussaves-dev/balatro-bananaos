@@ -1,0 +1,31 @@
+{
+  "_comment": "DRAFT for BananaOS store/catalog.json (separate repo, maintainer-owned). Do not publish until docs/COMPATIBILITY-REPORT.md §10.5 licensing blockers (publisher permission, Wuff terms) are cleared. Icon must be original art — never extracted from Balatro.exe or in-game screenshots without publisher permission.",
+  "id": "balatrobanana",
+  "name": "Balatro Native",
+  "description": "Unofficial native port of the Balatro roguelike deckbuilder for BananaOS dual-screen handhelds. Requires YOUR purchased copy of Balatro: copy Balatro.exe into the app folder before first launch and the game is built on-device from your files. Not affiliated with or endorsed by LocalThunk or Playstack.",
+  "devices": ["rgds", "rgds-plus"],
+  "icon": "balatrobanana.png",
+  "requires": { "bananaos": "0.6.0" },
+  "source": {
+    "type": "github",
+    "repo": "balatro-bananaos",
+    "release": "v{version}",
+    "asset": "balatro-banana-{version}-bananaos-aarch64.tar.gz"
+  },
+  "package": {
+    "root": ".",
+    "dest": "/storage/.config/rocknixds/balatrobanana",
+    "check": "bin/love-banana",
+    "version_file": "VERSION",
+    "version_match": "([0-9][0-9.]*)",
+    "executable": ["launch.sh", "bin/love-banana", "installer/balatro_setup.py"],
+    "keep": ["balatro-banana.love", "game-source.sha256", "Balatro.exe"]
+  },
+  "categories": ["ports", "games"],
+  "menu": {
+    "system": "balatrobanana",
+    "folder": "/storage/.config/rocknixds/apps/balatrobanana",
+    "entry": "Balatro.sh",
+    "ports": false
+  }
+}

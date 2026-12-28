@@ -19,6 +19,7 @@ echo " [1/5] POSIX shell syntax validation"
 echo "============================================================"
 for shf in \
     "$ROOT/scripts/build-love-runtime.sh" \
+    "$ROOT/scripts/build-store-package.sh" \
     "$ROOT/scripts/package-balatro.sh" \
     "$ROOT/launcher/balatro-banana.sh" \
     "$ROOT/tests/run-all-tests.sh" \
@@ -32,6 +33,11 @@ echo "============================================================"
 echo " [2/5] Host LuaJIT unit & regression tests"
 echo "============================================================"
 (cd "$ROOT" && luajit tests/test_compat.lua)
+
+echo "============================================================"
+echo " [2b/5] On-device installer tests (synthetic Balatro.exe)"
+echo "============================================================"
+python3 "$ROOT/tests/test_installer.py"
 
 echo "============================================================"
 echo " [3/5] Reproducible packager & Git proprietary-file guard"

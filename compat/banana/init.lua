@@ -46,15 +46,20 @@ local function configure_from_env()
         disable_mipmaps_1x = env_bool("BANANA_DISABLE_MIPMAPS_1X", true),
     })
 
+    -- Panel defaults by board (DTS-verified): RG DS 640x480, RG DS Plus 1024x768.
+    -- The launcher normally exports BANANA_PANEL_W/H; this keeps direct runs correct.
+    local default_panel_w, default_panel_h = 1024, 768
+    if board == "rgds" then default_panel_w, default_panel_h = 640, 480 end
     display.configure({
         mode = display_mode,
-        panel_w = tonumber(os.getenv("BANANA_PANEL_W")) or 1024,
-        panel_h = tonumber(os.getenv("BANANA_PANEL_H")) or 768,
+        panel_w = tonumber(os.getenv("BANANA_PANEL_W")) or default_panel_w,
+        panel_h = tonumber(os.getenv("BANANA_PANEL_H")) or default_panel_h,
         vsync = tonumber(os.getenv("BANANA_VSYNC")) or 1,
         touch_enabled = env_bool("BANANA_TOUCH", display_mode == "dual"),
     })
 
     dual.configure({
+        top_touch = (board == "rgds"),
         half_res_bg = env_bool("BANANA_HALF_RES_BG", true),
         bypass_crt_when_off = env_bool("BANANA_BYPASS_CRT", true),
         hand_card_scale = tonumber(os.getenv("BANANA_HAND_SCALE")) or 1.5,
@@ -128,6 +133,7 @@ function M.on_main()
             -- Clamp large dt spikes (e.g. after lid suspend/resume)
             if dt and dt > 0.1 then dt = 0.1 end
             local res = orig_update(dt)
+            input.on_update(dt)
             dual.on_update(dt)
             memory.on_update(_G.G)
             diag.on_update(dt)

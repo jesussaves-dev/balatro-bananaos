@@ -9,13 +9,32 @@ tmp/
 
 # Proprietary Balatro game files and generated archives — NEVER commit
 *.exe
+*.EXE
 *.love
+*.LOVE
 *.jkr
 Balatro.exe
-balatro.love
+[Bb]alatro.[Ee][Xx][Ee]
+[Bb]alatro.[Ll][Oo][Vv][Ee]
+*.exe.bak
+*.dll
 saves/
 game/
 proprietary/
+install-bundle/
+extracted*/
+# Loose unpacked game files at repo root (never legitimate here)
+/main.lua
+/conf.lua
+/game.lua
+/globals.lua
+/assets/
+/resources/
+/localization/
+# The distributable Store payload is built under build/ (covered above);
+# a stray copy at repo root must never be committed either.
+balatrobanana/
+balatro-banana-*-bananaos-aarch64.tar.gz
 
 # Downloaded or compiled third-party binaries/tarballs (reproducible via scripts)
 *.tar

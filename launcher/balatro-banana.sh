@@ -39,37 +39,81 @@ detect_board() {
 BOARD="$(detect_board)"
 export BANANA_BOARD="$BOARD"
 
-# Optional ephemeral diagnostic overrides (tmpfs only; never persisted on exFAT)
-if [ -r /tmp/balatro-diag.env ]; then
-    # shellcheck disable=SC1091
-    . /tmp/balatro-diag.env
+# Panel geometry by board (DTS-verified): RG DS Plus 1024x768, original RG DS 640x480.
+# dual.lua derives tile geometry from the actual window size; these defaults feed
+# display.lua when the launcher is bypassed (e.g. direct love-banana runs).
+if [ -z "${BANANA_PANEL_W:-}" ]; then
+    if [ "$BOARD" = "rgds" ]; then BANANA_PANEL_W=640; else BANANA_PANEL_W=1024; fi
+    export BANANA_PANEL_W
+fi
+if [ -z "${BANANA_PANEL_H:-}" ]; then
+    if [ "$BOARD" = "rgds" ]; then BANANA_PANEL_H=480; else BANANA_PANEL_H=768; fi
+    export BANANA_PANEL_H
 fi
 
-# Re-resolve paths in case /tmp/balatro-diag.env overrode them
+# Optional ephemeral diagnostic overrides (tmpfs only; never persisted on exFAT).
+# NEVER sourced: /tmp is world-writable, so executing it would let any local
+# process hijack the exec below. Parse an allowlist of plain KEY=value lines
+# from a regular, non-symlink file owned by this uid; reject shell metachars.
+if [ -f /tmp/balatro-diag.env ] && [ ! -L /tmp/balatro-diag.env ] && [ -O /tmp/balatro-diag.env ]; then
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case "$_line" in
+            ''|'#'*) continue ;;
+        esac
+        _key="${_line%%=*}"
+        _val="${_line#*=}"
+        case "$_val" in *[!A-Za-z0-9_.:=-]*|*'$'*|*'`'*|*';'*|*'|'*|*'&'*|*' '*|*'/'*) continue ;; esac
+        case "$_key" in
+            BANANA_RUMBLE|BANANA_DISPLAY_MODE|BANANA_DIAG|BANANA_DIAG_MODE|BANANA_DIAG_HOST|BANANA_DIAG_QUIT_AFTER|BANANA_HALF_RES_BG|BANANA_BYPASS_CRT|BANANA_FORCE_1X|BANANA_DISABLE_MIPMAPS_1X|BANANA_VSYNC|BANANA_HAND_SCALE|BANANA_TOUR)
+                eval "$_key=\$_val"
+                ;;
+        esac
+    done < /tmp/balatro-diag.env
+    unset _line _key _val
+fi
+
+# Exec paths: honour overrides only inside the app dir (host tests point them
+# at build/ under the repo; a Store device must never run a binary from /tmp).
 LOVE_BIN="${BANANA_LOVE_BIN:-$APP_DIR/bin/love-banana}"
+case "$LOVE_BIN" in "$APP_DIR"/*) ;; *) LOVE_BIN="$APP_DIR/bin/love-banana" ;; esac
 GAME_ARCHIVE="${BANANA_BALATRO_ARCHIVE:-$APP_DIR/balatro-banana.love}"
+case "$GAME_ARCHIVE" in "$APP_DIR"/*) ;; *) GAME_ARCHIVE="$APP_DIR/balatro-banana.love" ;; esac
 ALSOFT_CFG="${BANANA_ALSOFT_CONF:-$APP_DIR/alsoft.conf}"
+case "$ALSOFT_CFG" in "$APP_DIR"/*) ;; *) ALSOFT_CFG="$APP_DIR/alsoft.conf" ;; esac
 
 # Verify required local artifacts exist
 if [ ! -x "$LOVE_BIN" ]; then
     echo "ERROR: Native LÖVE runtime not executable: $LOVE_BIN" >&2
     exit 1
 fi
-if [ ! -f "$GAME_ARCHIVE" ]; then
+# NOTE: a missing $GAME_ARCHIVE is not fatal here: the Store build generates it
+# on-device from the player's own Balatro.exe (see ensure_game_archive below).
+if [ ! -f "$GAME_ARCHIVE" ] && [ ! -x "$APP_DIR/installer/balatro_setup.py" ] && [ ! -f "$APP_DIR/installer/balatro_setup.py" ]; then
     echo "ERROR: Packaged Balatro archive missing: $GAME_ARCHIVE" >&2
     echo "Run scripts/package-balatro.sh with your purchased Steam Balatro.exe." >&2
     exit 1
 fi
 
 # Isolated save & XDG paths (never modifies PortMaster saves or /data/home/.local/share/love)
-mkdir -p "$SAVE_ROOT/data" "$SAVE_ROOT/config" "$LOG_DIR" 2>/dev/null || true
+# Refuse ".." in save/log overrides so HOME can never be redirected at a foreign tree.
+case "$SAVE_ROOT$LOG_DIR" in
+    *'..'*)
+        echo "ERROR: BANANA_BALATRO_SAVE_DIR/LOG_DIR must not contain .." >&2
+        exit 1
+        ;;
+esac
+if ! mkdir -p "$SAVE_ROOT/data" "$SAVE_ROOT/config" 2>/dev/null; then
+    echo "ERROR: cannot create save dir: $SAVE_ROOT" >&2
+    exit 1
+fi
+mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="$SAVE_ROOT"
 export HOME="$SAVE_ROOT"
 export XDG_DATA_HOME="$SAVE_ROOT/data"
 export XDG_CONFIG_HOME="$SAVE_ROOT/config"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run}"
 
 # Do NOT override LD_LIBRARY_PATH — use BananaOS native patched SDL2 / OpenAL / Panfrost
-unset LD_LIBRARY_PATH
+unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
 
 # Graphics: Mesa Panfrost OpenGL ES 2/3 over BananaOS native KMSDRM
 export LOVE_GRAPHICS_USE_OPENGLES=1
@@ -88,9 +132,15 @@ if [ "$DISPLAY_MODE" = "dual" ]; then
     if [ -r /run/banana/panel-off ]; then
         _bl_path="$(cat /run/banana/panel-off 2>/dev/null || true)"
         rm -f /run/banana/panel-off
-        if [ -n "$_bl_path" ] && [ -w "$_bl_path/bl_power" ]; then
-            echo 0 > "$_bl_path/bl_power" 2>/dev/null || true
-        fi
+        # Only ever touch a real backlight path (never a caller-chosen directory).
+        case "$_bl_path" in
+            /sys/class/backlight/*)
+                case "$_bl_path" in
+                    *'..'*|*'/') ;;
+                    *) [ -w "$_bl_path/bl_power" ] && echo 0 > "$_bl_path/bl_power" 2>/dev/null || true ;;
+                esac
+                ;;
+        esac
     fi
 else
     # Single-screen fallback (1024x768 top panel, bottom panel stays dark)
@@ -158,5 +208,34 @@ wait_audio_free() {
     fi
 }
 wait_audio_free
+
+# First launch (Store install): build balatro-banana.love on-device from the
+# player's own purchased Balatro.exe. Ships with zero proprietary files.
+ensure_game_archive() {
+    _setup="$APP_DIR/installer/balatro_setup.py"
+    [ -f "$_setup" ] || return 0
+    # Every launch: the installer short-circuits when the player's source is
+    # unchanged (mtime fast path, then sha256), and rebuilds when it changed
+    # wherever it was found. A failure is logged loudly, never swallowed.
+    python3 "$_setup" --app-dir "$APP_DIR" >> "$LOG_FILE" 2>&1
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        echo "ERROR: balatro-setup failed (rc=$_rc); see above. If balatro-banana.love exists it may be stale." >> "$LOG_FILE"
+        if [ ! -f "$GAME_ARCHIVE" ]; then
+            return 1
+        fi
+        echo "WARNING: continuing with existing balatro-banana.love despite setup failure" >> "$LOG_FILE"
+    fi
+    return 0
+}
+if ! ensure_game_archive; then
+    echo "ERROR: game archive could not be built. Copy Balatro.exe from your purchased Steam Balatro folder into $APP_DIR (or set BANANA_BALATRO_EXE), then launch again. See $LOG_FILE" >&2
+    exit 1
+fi
+if [ ! -f "$GAME_ARCHIVE" ]; then
+    echo "ERROR: balatro-banana.love not found and could not be built. Copy Balatro.exe from your purchased Steam Balatro folder into $APP_DIR (or set BANANA_BALATRO_EXE), then launch again. See $LOG_FILE" >&2
+    echo "ERROR: balatro-banana.love missing; see installer output above" >> "$LOG_FILE"
+    exit 1
+fi
 
 exec "$LOVE_BIN" "$GAME_ARCHIVE" >> "$LOG_FILE" 2>&1

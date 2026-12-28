@@ -15,8 +15,11 @@ local cfg = {
     swap_xy = false,           -- SDL positional x(West)=Y Play Hand, y(North)=X Discard
     console_glyphs = "Nintendo", -- "Nintendo" | "Xbox" | "Playstation" | "auto"
     deadzone = 0.22,
-    quit_chord = true,         -- SELECT + START quick exit guard
+    quit_chord = true,         -- SELECT + START held 0.8s quick exit (never instant)
+    quit_chord_hold = 0.8,
     held = {},
+    chord_time = 0,
+    chord_fired = false,
 }
 
 function M.configure(opts)
@@ -172,21 +175,48 @@ function M.install_hooks()
         local orig_p = love.gamepadpressed
         love.gamepadpressed = function(joystick, button)
             cfg.held[button] = true
-            if cfg.quit_chord and cfg.held["back"] and cfg.held["start"] then
-                if love.event and love.event.quit then
-                    love.event.quit()
-                    return
-                end
-            end
             return orig_p(joystick, button)
         end
         local orig_r = love.gamepadreleased
         if type(orig_r) == "function" then
             love.gamepadreleased = function(joystick, button)
                 cfg.held[button] = nil
+                cfg.chord_time = 0
+                cfg.chord_fired = false
                 return orig_r(joystick, button)
             end
         end
+    end
+
+    -- A missed gamepadreleased (focus loss, disconnect, suspend) must not leave a
+    -- stuck "back" that turns the next START press into an accidental quit.
+    if type(love.focus) == "function" and not M._hooked_focus then
+        M._hooked_focus = true
+        local orig_focus = love.focus
+        love.focus = function(focused)
+            if not focused then
+                cfg.held = {}
+                cfg.chord_time = 0
+                cfg.chord_fired = false
+            end
+            return orig_focus(focused)
+        end
+    end
+end
+
+-- Per-frame: fire the quit chord only after SELECT+START are *held* together
+-- for quit_chord_hold seconds, and only once per hold.
+function M.on_update(dt)
+    if not cfg.quit_chord then return end
+    if cfg.held["back"] and cfg.held["start"] then
+        cfg.chord_time = cfg.chord_time + (tonumber(dt) or 0)
+        if cfg.chord_time >= cfg.quit_chord_hold and not cfg.chord_fired then
+            cfg.chord_fired = true
+            if love and love.event and love.event.quit then love.event.quit() end
+        end
+    else
+        cfg.chord_time = 0
+        cfg.chord_fired = false
     end
 end
 
