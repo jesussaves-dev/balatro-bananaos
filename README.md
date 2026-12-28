@@ -12,6 +12,18 @@ An independent, native Balatro port for BananaOS (Anbernic RG DS Plus / RG DS, R
 - **Architected for Phase 2 dual-screen + bottom touchscreen** (`SDL_BANANA_PANELS=stack` zero-copy GBM).
 - **Proprietary game files stay strictly local and out of Git.**
 
+## Install & Play (BananaOS Store)
+
+1. Install **Balatro Native** (`balatrobanana`) from the BananaOS Store. The package contains **no game files** — it's the port runtime + installer only.
+2. Copy **your own** `Balatro.exe` (Steam/Windows) or `Balatro.love` (macOS) into the app folder:
+   - via the banana share: `balatrobanana/` next to your other ports, or
+   - on-device path: `/data/store/apps/balatrobanana/`
+3. Launch it from the menu. First launch builds the game on-device from your copy (takes seconds) and shows a splash screen; later launches start instantly. If you replace `Balatro.exe`, the build refreshes automatically.
+4. Play: full game on the top panel, your hand in the touch strip on the bottom panel (RG DS Plus: bottom touchscreen; RG DS: bottom touchscreen too, top taps are swallowed by design). Hold **Select + Start** for 0.8 s to quit to the menu.
+5. Audio: speakers/headphones both work. If you plug/unplug headphones mid-game, quit to the menu and relaunch — a running game keeps the audio device it opened at launch.
+
+Your saves live in the app folder and are kept across Store updates.
+
 ## Quick Start (Host Build & Test)
 
 ```sh
