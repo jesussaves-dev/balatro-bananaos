@@ -39,9 +39,12 @@ Balatro artwork), `README-FIRST-LAUNCH.txt`. **Zero Balatro code/assets.**
   fan-in animation; no leak, RSS 277–282 MB flat). Log:
   `out/hardware-20261228-diag.jsonl`.
 - Intro/loading artwork no longer straddles the hinge (splash Joker lifted
-  to top-panel centre; boot loading bar shifted to top panel).
-- Lid suspend/resume and headphone/Bluetooth audio: see §10.4 of the
-  compatibility report for the latest status.
+  to top-panel centre; boot loading bar shifted to top panel) —
+  owner-confirmed on device after archive rebuild (compat is baked
+  into the `.love` at build time).
+- Lid suspend/resume: owner-confirmed clean. Headphones: verified
+  (jack detection + bananad ALSA route to `hw:0`). Bluetooth audio:
+  not yet tested (no BT device paired during session).
 
 ## Store listing draft
 
