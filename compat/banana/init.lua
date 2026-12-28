@@ -126,10 +126,44 @@ function M.on_main()
         end
     end
 
+    -- Boot loading bar (boot_timer) centres on the stacked window = the hinge
+    -- in dual mode. While booting only, shift its exact 300x30 bar (and the
+    -- LOADING: caption) up to the top-panel centre. Gate clears after the
+    -- first update; afterwards each call costs one boolean check.
+    if dual.is_enabled() and love.graphics then
+        local booting = true
+        local orig_rect = love.graphics.rectangle
+        love.graphics.rectangle = function(...)
+            if booting then
+                local mode, x, y, w, h = ...
+                -- border is 300x30; the progress fill is progress*300 x 30 at same x/y
+                if (mode == "fill" or mode == "line") and type(w) == "number" and w > 0 and w <= 300 and h == 30 and type(y) == "number" then
+                    local cy = y + 15          -- bar centre = stacked H/2
+                    return orig_rect(mode, x, cy * 0.5 - 15, w, h, select(6, ...))
+                end
+            end
+            return orig_rect(...)
+        end
+        local orig_print = love.graphics.print
+        love.graphics.print = function(text, ...)
+            if booting and type(text) == "string" and text:sub(1, 8) == "LOADING:" then
+                local x, y = ...
+                if type(y) == "number" then
+                    -- orig y = H/2 + 40; want H/4 + 40
+                    return orig_print(text, x, y - (y - 40) * 0.5, select(3, ...))
+                end
+            end
+            return orig_print(text, ...)
+        end
+        local clear_boot = function() booting = false end
+        M._clear_boot_loading = clear_boot
+    end
+
     -- Wrap love.update
     if love and type(love.update) == "function" then
         local orig_update = love.update
         love.update = function(dt)
+            if M._clear_boot_loading then M._clear_boot_loading(); M._clear_boot_loading = nil end
             -- Clamp large dt spikes (e.g. after lid suspend/resume)
             if dt and dt > 0.1 then dt = 0.1 end
             local res = orig_update(dt)

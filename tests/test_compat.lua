@@ -293,6 +293,7 @@ do
             SHOP = 5, BLIND_SELECT = 6, ROUND_EVAL = 7,
             TAROT_PACK = 8, SPECTRAL_PACK = 9, PLANET_PACK = 10,
             STANDARD_PACK = 11, BUFFOON_PACK = 12, SMODS_BOOSTER_OPENED = 13,
+            SPLASH = 14, MENU = 15, GAME_OVER = 16,
         },
         STATE = 1,
         window_prev = { w = 1606, h = 941.7, orig_scale = 3.65, orig_ratio = 1606 / 941.7 },
@@ -581,6 +582,27 @@ do
         dual.on_update(0.016)
         assert_eq(pack_price.alignment.offset.y, y_after_once, "shop price nudge applied only once (idempotent)")
         _G.G.shop_booster = nil
+    end
+
+    -- Splash Joker must lift from ROOM centre (the hinge) to top-panel centre
+    do
+        local geom = dual.get_geometry()
+        local splash_card = { T = { x = 9, y = geom.total_h_tiles * 0.5 - 1.6, w = 2.4, h = 3.2 }, VT = { x = 9, y = 0, w = 2.4, h = 3.2 } }
+        _G.G.I = { CARD = { splash_card } }
+        _G.G.STATE = _G.G.STATES.SPLASH
+        dual.on_update(0.016)
+        assert_eq(splash_card.T.y, geom.top_h_tiles * 0.5 - 1.6, "splash card centred on top panel")
+        assert_eq(splash_card.VT.y, splash_card.T.y, "splash card VT follows lift")
+        splash_card.T.y = 0 -- engine-like rewrite next frame must not re-lift/move again
+        dual.on_update(0.016)
+        assert_eq(splash_card.T.y, 0, "splash lift applied only once")
+        -- vortex cards must NOT be lifted (they ease to centre on their own)
+        local vortex_card = { vortex = true, T = { x = 0, y = 30, w = 2, h = 2 }, VT = { x = 0, y = 30, w = 2, h = 2 } }
+        _G.G.I.CARD = { vortex_card }
+        dual.on_update(0.016)
+        assert_eq(vortex_card.T.y, 30, "vortex card left alone by splash lift")
+        _G.G.STATE = _G.G.STATES.SELECTING_HAND
+        _G.G.I = nil
     end
 
     _G.UIBox = nil

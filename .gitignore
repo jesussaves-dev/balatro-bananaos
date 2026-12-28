@@ -28,7 +28,9 @@ extracted*/
 /conf.lua
 /game.lua
 /globals.lua
-/assets/
+# Exception: our original Store icon (tools/make-icon.py output) is tracked.
+/assets/*
+!/assets/balatrobanana-icon.png
 /resources/
 /localization/
 # The distributable Store payload is built under build/ (covered above);

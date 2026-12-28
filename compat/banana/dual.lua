@@ -1558,11 +1558,29 @@ function M.install_hooks()
     end
 end
 
+-- Splash-state Joker card spawns at ROOM centre, which is the hinge in dual
+-- mode. Lift splash cards (once each, flagged) to top-panel centre.
+local function lift_splash_cards(G)
+    if G.STATE ~= G.STATES.SPLASH or not G.I or not G.I.CARD then return end
+    local want_cy = geom.top_h_tiles * 0.5
+    for _, card in ipairs(G.I.CARD) do
+        -- vortex cards ease T.y from their spawn ring to ROOM centre on their
+        -- own; lifting them would flatten the swirl onto one line. Only the
+        -- hero splash card (no .vortex) gets lifted.
+        if card.T and not card.vortex and not card._banana_splash_lifted then
+            card._banana_splash_lifted = true
+            card.T.y = want_cy - card.T.h * 0.5
+            if card.VT then card.VT.y = card.T.y end
+        end
+    end
+end
+
 -- Per-frame update (zero allocations)
 function M.on_update(dt)
     if not cfg.enabled then return end
     local G = _G.G
     if not G then return end
+    lift_splash_cards(G)
     sync_state_uiboxes(G, dt)
     sync_hand_card_scales(G)
     clamp_popups_to_panel(G)
