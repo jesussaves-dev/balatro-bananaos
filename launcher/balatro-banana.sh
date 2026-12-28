@@ -130,7 +130,9 @@ if [ "$DISPLAY_MODE" = "dual" ]; then
     # run-port calls one_panel_dark top before launching ports; re-enable bottom backlight
     # cleanly for dual-screen mode without modifying system firmware/rootfs scripts.
     if [ -r /run/banana/panel-off ]; then
-        _bl_path="$(cat /run/banana/panel-off 2>/dev/null || true)"
+        # one-panel writes TWO lines (backlight path, then DRM connector for
+        # bananad's follow); the re-enable must use line 1 only.
+        _bl_path="$(head -n 1 /run/banana/panel-off 2>/dev/null || true)"
         rm -f /run/banana/panel-off
         # Only ever touch a real backlight path (never a caller-chosen directory).
         case "$_bl_path" in
