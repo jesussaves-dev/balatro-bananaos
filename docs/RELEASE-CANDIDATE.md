@@ -1,12 +1,10 @@
 # Release candidate — Balatro Native for BananaOS (NOT FOR PUBLICATION YET)
 
-Status: release candidate built and hardware-verified on **RG DS Plus**.
-**Do not publish** until the distribution-rights blocker in
-`COMPATIBILITY-REPORT.md` §10.5 is cleared (written Playstack/LocalThunk
-permission — PortMaster comparison in §10.7: their identical wrapper-only
-model has operated publicly since 2024 on tacit tolerance, no written
-permission documented; Wuff eliminated, see §10.5). RG DS (non-Plus,
-640×480) compatibility is
+Status: released 2026-12-28 — https://github.com/jesussaves-dev/balatro-bananaos/releases/tag/v1.0.0
+(maintainer accepted the §10.5 risk call: LocalThunk reported fine with
+ports containing no game code; wrapper-only package, no Balatro bytes
+shipped — see §10.7 PortMaster precedent). RG DS (non-Plus, 640×480)
+compatibility is
 code-parameterized and host-tested but **not hardware-qualified**.
 
 ## Package
