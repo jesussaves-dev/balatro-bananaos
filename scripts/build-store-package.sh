@@ -104,9 +104,15 @@ Statically linked LÖVE components not listed in LOVE-license.txt:
     Copyright (c) 2013 The Khronos Group Inc., and Copyright (c) 2002-2010
     The ANGLE Project Authors. Redistribution in binary form must reproduce
     the above notices and the BSD conditions/disclaimer.
-  - Wuff: bundled source carries no license header; upstream terms to be
-    confirmed with the LÖVE project before public release (tracked in the
-    port's compatibility report).
+  - WAVE decoding: LÖVE 11.5's vendored Wuff reader (no license header in
+    the tarball) is NOT included in this build. Our build replaces it with
+    an original RIFF/WAVE decoder (BananaOS project, zlib-style terms,
+    marked altered-source per LÖVE's license). See patches/love-wave/ in
+    the source repository.
+  - Performance cleanup techniques in compat/banana/perf_cleanup.lua are
+    adapted from the PortMaster Balatro port (nkahoang, Guandor,
+    juanvillacortac), PortMaster-New, MIT License (Copyright (c) 2021
+    christianhaitian and PortMaster contributors).
 The mpg123 and ENet entries in LOVE-license.txt are NOT enabled in this
 build (no mpg123/ENet code is present).
 

@@ -605,6 +605,49 @@ do
         _G.G.I = nil
     end
 
+    -- perf_cleanup: spent-emitter reap, shadow drop (PortMaster-derived)
+    do
+        local perf = require("banana.perf_cleanup")
+        _G.Particles = { __index = {} }
+        _G.Particles.__index = _G.Particles
+        local function mkp(props)
+            local o = setmetatable({}, _G.Particles)
+            for k, v in pairs(props or {}) do o[k] = v end
+            o.role = o.role or {}
+            o.removed = false
+            function o:remove() self.REMOVED = true end
+            return o
+        end
+        -- spent: max=0, pulse done, no live particles -> reaped
+        local spent = mkp({ max = 0, pulsed = 2, pulse_max = 2, particles = {} })
+        -- still pulsing -> kept
+        local pulsing = mkp({ max = 0, pulsed = 0, pulse_max = 2, particles = {} })
+        -- live particles -> kept (but trimmed when over cap)
+        local live = mkp({ max = 5, pulsed = 0, pulse_max = 0, particles = {} })
+        for i = 1, 60 do live.particles[i] = i end
+        assert_true(perf._is_spent_emitter(spent), "spent emitter detected")
+        assert_true(not perf._is_spent_emitter(pulsing), "pulsing emitter kept")
+        assert_true(not perf._is_spent_emitter(live), "live emitter kept")
+        local G = { MOVEABLES = { spent, pulsing, live }, I = { MOVEABLE = {}, SPRITE = {}, CARD = {}, UIBOX = {}, NODE = {} } }
+        perf._reap(G)
+        assert_true(spent.REMOVED == true, "spent emitter removed by reap")
+        assert_true(live.REMOVED ~= true, "live emitter survives reap")
+        assert_eq(#live.particles, 48, "live emitter trimmed to cap")
+        assert_eq(live.particles[1], 13, "trim drops oldest particles")
+        -- REMOVED compaction strips list membership without double-remove games
+        local dead = mkp({ REMOVED = true })
+        G.MOVEABLES = { dead }
+        G.I.MOVEABLE = { dead }
+        perf._reap(G)
+        assert_eq(#G.MOVEABLES, 0, "REMOVED stripped from MOVEABLES")
+        assert_eq(#G.I.MOVEABLE, 0, "REMOVED stripped from I.MOVEABLE")
+        -- shadow drop
+        local card = { children = { shadow = { remove = function() end } } }
+        perf._drop_unused_card_shadow(card)
+        assert_true(card.children.shadow == nil, "unused card shadow dropped")
+        _G.Particles = nil
+    end
+
     _G.UIBox = nil
     _G.localize = nil
     _G.EventManager = nil

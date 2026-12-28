@@ -213,6 +213,27 @@ Libs: $STAGE/lib/libluajit-5.1.a -lm -ldl
 EOF
 
 echo "==> [3/4] Cross-compiling LÖVE 11.5 (AArch64 Cortex-A55, static liblove + LuaJIT)"
+
+# Replace LÖVE's vendored Wuff WAVE reader (no license text in the tarball)
+# with our own RIFF decoder (patches/love-wave/, zlib-style header), and
+# drop libraries/Wuff from the build. Idempotent: the Makefile.am patch is
+# applied only while the Wuff block is still present.
+WAVE_DIR="$SRC/love-11.5/src/modules/sound/lullaby"
+cp "$ROOT/patches/love-wave/WaveDecoder.h" "$ROOT/patches/love-wave/WaveDecoder.cpp" "$WAVE_DIR/"
+if grep -q "liblove_library_Wuff" "$SRC/love-11.5/src/Makefile.am"; then
+    # Fail BEFORE mutating the tree if regeneration is impossible.
+    command -v autoreconf >/dev/null 2>&1 || die "autoreconf required to regenerate LÖVE build files after Wuff removal"
+    (cd "$SRC/love-11.5" && patch -p1 < "$ROOT/patches/love-wave/no-wuff.patch")
+    echo "    Wuff removed from Makefile.am; WaveDecoder replaced"
+fi
+# Regenerate whenever Makefile.am is newer than the generated Makefile.in
+# (covers a previous run that patched but died before autoreconf).
+if [ "$SRC/love-11.5/src/Makefile.am" -nt "$SRC/love-11.5/src/Makefile.in" ]; then
+    command -v autoreconf >/dev/null 2>&1 || die "autoreconf required: Makefile.am newer than Makefile.in"
+    (cd "$SRC/love-11.5" && autoreconf -fi > /dev/null)
+    echo "    autoreconf regenerated configure/Makefile.in"
+fi
+
 LOVE_BUILD="$CACHE/build-love"
 rm -rf "$LOVE_BUILD"
 mkdir -p "$LOVE_BUILD"

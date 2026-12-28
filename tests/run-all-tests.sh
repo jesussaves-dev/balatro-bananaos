@@ -69,12 +69,40 @@ function love.conf(t)
     t.modules.window = false
     t.modules.graphics = false
     t.modules.audio = false
-    t.modules.sound = false
+    -- sound module stays on: WAV decoder checks use love.sound.newDecoder
     t.modules.joystick = false
     t.modules.physics = false
     t.modules.video = false
 end
 EOF
+    # WAV fixtures for the Wuff-free WaveDecoder (patches/love-wave/):
+    # 16-bit stereo, 8-bit mono, IEEE float32 mono; 0.5s each.
+    python3 - "$QEMU_APP" <<'PYEOF'
+import struct, sys, wave
+d = sys.argv[1]
+w = wave.open(d + "/tone16.wav", "wb")
+w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", 1000, -1000) for _ in range(22050)))
+w.close()
+w = wave.open(d + "/tone8.wav", "wb")
+w.setnchannels(1); w.setsampwidth(1); w.setframerate(22050)
+w.writeframes(bytes([128]) * 11025)
+w.close()
+data = b"".join(struct.pack("<f", 0.25) for _ in range(22050))
+riff = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 3, 1, 44100, 44100 * 4, 4, 32)
+        + b"data" + struct.pack("<I", len(data)) + data)
+open(d + "/tonef32.wav", "wb").write(riff)
+# WAVE_FORMAT_EXTENSIBLE PCM16 mono (SubFormat GUID at fmt offset 24)
+pcm = b"".join(struct.pack("<h", 1000) for _ in range(22050))
+guid = struct.pack("<IHH", 1, 0, 0x10) + bytes([0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71])
+fmt = struct.pack("<HHIIHHHHI", 0xFFFE, 1, 44100, 44100 * 2, 2, 16, 22, 16, 4) + guid
+riff = (b"RIFF" + struct.pack("<I", 4 + (8 + len(fmt)) + (8 + len(pcm))) + b"WAVE"
+        + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+        + b"data" + struct.pack("<I", len(pcm)) + pcm)
+open(d + "/toneext.wav", "wb").write(riff)
+print("WAV fixtures written")
+PYEOF
     cat > "$QEMU_APP/main.lua" <<'EOF'
 function love.load()
     print("ARM64 LÖVE=" .. table.concat({love.getVersion()}, ".") .. " JIT=" .. tostring(jit and jit.arch or "none"))
@@ -84,6 +112,29 @@ function love.load()
     local socket = require("socket")
     assert(socket and socket.udp, "luasocket udp missing")
     print("ARM64 luasocket UDP OK")
+    -- Wuff-free WAVE decoder: format/duration/decode checks
+    local function check(name, ch, depth, dur)
+        local fd = assert(love.filesystem.newFileData(name), name)
+        local dec = assert(love.sound.newDecoder(fd, 4096), name)
+        assert(dec:getChannelCount() == ch, name .. " channels")
+        assert(dec:getBitDepth() == depth, name .. " bitdepth")
+        assert(math.abs(dec:getDuration() - dur) < 0.02, name .. " duration=" .. dec:getDuration())
+        assert(dec:decode() ~= nil, name .. " decode")
+        dec:seek(0)
+        assert(dec:decode() ~= nil, name .. " seek+decode")
+        print("WAV OK " .. name)
+    end
+    check("tone16.wav", 2, 16, 0.5)
+    check("tone8.wav", 1, 8, 0.5)
+    check("tonef32.wav", 1, 16, 0.5)
+    check("toneext.wav", 1, 16, 0.5)
+    -- minimum viable bufferSize (one stereo frame) must still make progress;
+    -- sub-frame sizes are rejected by LÖVE's SoundData wrapper itself
+    local tiny = assert(love.sound.newDecoder(love.filesystem.newFileData("tone16.wav"), 4))
+    local chunks = 0
+    while tiny:decode() ~= nil do chunks = chunks + 1; assert(chunks < 100000) end
+    assert(chunks > 1000, "tiny-buffer decode made progress: " .. chunks)
+    print("WAV OK tiny-buffer chunks=" .. chunks)
     love.event.quit(0)
 end
 EOF

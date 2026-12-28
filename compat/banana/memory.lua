@@ -129,8 +129,19 @@ function M.hook_game(Game)
     end
 end
 
+-- Periodic full collect (60s): stock nuGC stops the collector each frame,
+-- so LUA garbage from transient UI can linger across a long run. Cheap
+-- insurance; transition stepping above remains the primary mechanism.
+local FULL_GC_INTERVAL = 60
+local last_full_gc_time = 0
+
 function M.on_update(G)
     if not G or not G.STATE then return end
+    local tnow = now_sec()
+    if tnow - last_full_gc_time >= FULL_GC_INTERVAL then
+        last_full_gc_time = tnow
+        collectgarbage("collect")
+    end
     if G.STATE ~= cfg.last_state then
         local prev = cfg.last_state
         cfg.last_state = G.STATE

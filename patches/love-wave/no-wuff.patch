@@ -1,0 +1,30 @@
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -681,16 +681,6 @@
+     ./libraries/Box2D/Rope/b2Rope.cpp \
+     ./libraries/Box2D/Rope/b2Rope.h
+ 
+-liblove_library_Wuff = \
+-    ./libraries/Wuff/wuff.c \
+-    ./libraries/Wuff/wuff.h \
+-    ./libraries/Wuff/wuff_config.h \
+-    ./libraries/Wuff/wuff_convert.c \
+-    ./libraries/Wuff/wuff_convert.h \
+-    ./libraries/Wuff/wuff_internal.c \
+-    ./libraries/Wuff/wuff_internal.h \
+-    ./libraries/Wuff/wuff_memory.c
+-
+ liblove_library_ddsparse = \
+     ./libraries/ddsparse/ddsinfo.h \
+     ./libraries/ddsparse/ddsparse.cpp \
+@@ -1010,10 +1000,6 @@
+ liblove_la_SOURCES += $(liblove_library_Box2D)
+ endif
+ 
+-if LOVE_LIBRARY_WUFF
+-liblove_la_SOURCES += $(liblove_library_Wuff)
+-endif
+-
+ if LOVE_LIBRARY_DDSPARSE
+ liblove_la_SOURCES += $(liblove_library_ddsparse)
+ endif

@@ -11,6 +11,7 @@ local input   = require("banana.input")
 local dual    = require("banana.dual")
 local diag    = require("banana.diag")
 local tour    = require("banana.tour")
+local perf_cleanup = require("banana.perf_cleanup")
 
 local M = {
     VERSION = "0.2.0",
@@ -110,6 +111,7 @@ function M.on_main()
             rumble.install_hooks()
             input.install_hooks()
             dual.install_hooks()
+            perf_cleanup.install()
             diag.init({
                 enabled = env_bool("BANANA_DIAG", false),
                 mode = os.getenv("BANANA_DIAG_MODE") or "passive",
@@ -170,6 +172,7 @@ function M.on_main()
             input.on_update(dt)
             dual.on_update(dt)
             memory.on_update(_G.G)
+            perf_cleanup.on_update(dt)
             diag.on_update(dt)
             tour.on_update(dt)
             return res
