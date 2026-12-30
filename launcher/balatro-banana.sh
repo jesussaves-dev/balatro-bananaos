@@ -125,6 +125,9 @@ export BANANA_DISPLAY_MODE="$DISPLAY_MODE"
 if [ "$DISPLAY_MODE" = "dual" ]; then
     # Phase 2 dual-screen mode via BananaOS zero-copy GBM stacked surface (1024x1536)
     export SDL_VIDEODRIVER="offscreen"
+    # BananaOS 0.8.1 gives stacked windows mouse but not keyboard focus.
+    # Without this hint SDL drops joystick presses before LÖVE sees them.
+    export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
     export SDL_BANANA_PANELS="stack"
     export SDL_BANANA_TOP="${BANANA_TOP:-DSI-2}"
     # run-port calls one_panel_dark top before launching ports; re-enable bottom backlight
@@ -216,9 +219,7 @@ wait_audio_free
 ensure_game_archive() {
     _setup="$APP_DIR/installer/balatro_setup.py"
     [ -f "$_setup" ] || return 0
-    # Every launch: the installer short-circuits when the player's source is
-    # unchanged (mtime fast path, then sha256), and rebuilds when it changed
-    # wherever it was found. A failure is logged loudly, never swallowed.
+    # Reuse the archive only while both the player's source and our hooks match.
     python3 "$_setup" --app-dir "$APP_DIR" >> "$LOG_FILE" 2>&1
     _rc=$?
     if [ "$_rc" -ne 0 ]; then
