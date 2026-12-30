@@ -17,7 +17,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.0.2}"
 LOVE_BIN="$ROOT/build/runtime/love-banana"
 OUT_DIR="$ROOT/build/store-package"
 STAGE="$OUT_DIR/balatrobanana"
@@ -141,11 +141,15 @@ Source provenance for bin/love-banana:
     build-love-runtime.sh; BananaOS /usr/lib copies are used on device).
 EOF
 
+# app.json "root" names the package's one folder. Do NOT use "." here: Stores
+# before the root-is-its-own-folder fix resolve an app.json root from the unpack
+# folder, so "." loses bin/love-banana ("Package incomplete") on current
+# firmware; the named folder installs on old and patched Stores alike.
 cat > "$STAGE/app.json" <<EOF
 {
   "id": "balatrobanana",
   "name": "Balatro Native",
-  "root": ".",
+  "root": "balatrobanana",
   "dest": "/storage/.config/rocknixds/balatrobanana",
   "check": "bin/love-banana",
   "version_file": "VERSION",
