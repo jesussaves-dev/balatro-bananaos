@@ -17,7 +17,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VERSION="${1:-1.0.2}"
+VERSION="${1:-1.0.3}"
 LOVE_BIN="$ROOT/build/runtime/love-banana"
 OUT_DIR="$ROOT/build/store-package"
 STAGE="$OUT_DIR/balatrobanana"
