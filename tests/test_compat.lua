@@ -372,6 +372,91 @@ do
     assert_eq(FakeController:is_node_focusable({ T = { y = 25 } }), true, "gamepad focus reaches bottom-screen buttons")
     assert_true(seen_focus_h > 32.0 and _G.G.ROOM.T.h == 11.5, "ROOM.T.h lifted for focus and restored")
 
+    -- Tutorial fh_4 soft-lock regression: stock attaches Jimbo to G.hand (bottom
+    -- screen, off the left edge in dual layout); tutorial_info must re-anchor
+    -- Jimbo and his Next button to the top screen so the button stays reachable.
+    local captured_args = nil
+    _G.tutorial_info = function(args) captured_args = args; return args end
+    dual._install_tutorial_hooks()
+    _G.tutorial_info({ attach = { major = "orig" } })
+    assert_true(captured_args.attach.major == _G.G.ROOM_ATTACH, "tutorial re-anchored to top-screen ROOM_ATTACH")
+    assert_eq(captured_args.attach.type, "cm", "tutorial anchor centred on top screen")
+    assert_eq(captured_args.pos.x, _G.G.TILE_W * 0.5, "tutorial pos horizontally centred")
+    assert_true(captured_args.pos.y < geom.top_h_tiles, "tutorial pos inside top panel")
+    assert_true(captured_args.pos.x - 1.5 >= 0 and captured_args.pos.x + 1.5 <= _G.G.TILE_W,
+        "Jimbo Next button (half-width 1.5) fully on-screen after re-anchor")
+    assert_eq(dual._tutorial_anchor(nil), nil, "tutorial anchor nil-safe without ROOM_ATTACH")
+    -- Speech bubble clamped horizontally so it cannot slide off-screen
+    local bubble_clamped = false
+    _G.Card_Character = {
+        add_speech_bubble = function(self, ...)
+            self.children = { speech_bubble = { set_alignment = function(s, a) bubble_clamped = (a.lr_clamp == true) end } }
+            return "ok"
+        end,
+    }
+    dual._install_tutorial_hooks()
+    assert_eq(_G.Card_Character:add_speech_bubble(), "ok", "speech bubble wrapper propagates return value")
+    assert_true(bubble_clamped, "speech bubble lr_clamped in dual tutorial")
+
+    -- Start-to-skip: Start during OVERLAY_TUTORIAL skips the section (original
+    -- PortMaster behaviour); outside the tutorial the stock handler runs.
+    local press_seen = nil
+    FakeController.button_press_update = function(self, button, dt) press_seen = button end
+    FakeController.locks = { frame = false }
+    FakeController.frame_buttonpress = false
+    FakeController._banana_dual_hooked = nil
+    dual.hook_controller(FakeController)
+    local skipped = 0
+    _G.G.FUNCS.skip_tutorial_section = function() skipped = skipped + 1 end
+    _G.G.OVERLAY_TUTORIAL = {}
+    FakeController:button_press_update("start", 0)
+    assert_eq(skipped, 1, "Start during tutorial skips tutorial section")
+    assert_eq(press_seen, nil, "Start during tutorial does not fall through to stock handler")
+    assert_true(FakeController.frame_buttonpress, "Start skip marks frame_buttonpress")
+    _G.G.OVERLAY_TUTORIAL = nil
+    FakeController:button_press_update("start", 0)
+    assert_eq(press_seen, "start", "Start outside tutorial reaches stock handler")
+    assert_eq(skipped, 1, "Start outside tutorial does not skip")
+    _G.G.OVERLAY_TUTORIAL = {}
+    FakeController.locks.frame = true
+    FakeController:button_press_update("start", 0)
+    assert_eq(skipped, 1, "Start during tutorial locked frame does not skip")
+    FakeController.locks.frame = false
+    FakeController.frame_buttonpress = true
+    FakeController:button_press_update("start", 0)
+    assert_eq(skipped, 1, "Start during tutorial after another input this frame does not skip")
+    FakeController.frame_buttonpress = false
+    _G.G.OVERLAY_TUTORIAL = nil
+    _G.G.FUNCS.skip_tutorial_section = nil
+
+    -- Shop tutorial part: stock gates it on G.shop.VT.y < 5, never true with the shop
+    -- on the bottom screen; the controller wrap must fire shop_1 in SHOP state, once.
+    local ctl_parts = {}
+    _G.G.FUNCS.tutorial_controller = function() end
+    _G.G.FUNCS.tutorial_part = function(p) ctl_parts[#ctl_parts + 1] = p end
+    _G.G.SETTINGS = { paused = false, tutorial_complete = false,
+        tutorial_progress = { completed_parts = {}, forced_voucher = "v_grabber" } }
+    _G.G.save_progress = function() end
+    dual._install_tutorial_hooks()
+    _G.G.STATE = _G.G.STATES.SHOP
+    _G.G.shop_jokers = { cards = {} }
+    _G.G.FUNCS.tutorial_controller()
+    assert_eq(#ctl_parts, 0, "shop_1 waits until shop cards are emplaced")
+    _G.G.shop_jokers.cards[2] = {}
+    _G.G.FUNCS.tutorial_controller()
+    assert_eq(#ctl_parts, 1, "shop state fires shop_1 tutorial part in dual")
+    assert_eq(ctl_parts[1], "shop_1", "fired part is shop_1")
+    assert_true(_G.G.SETTINGS.tutorial_progress.completed_parts['shop_1'], "shop_1 marked completed")
+    assert_eq(_G.G.SETTINGS.tutorial_progress.forced_voucher, nil, "forced voucher cleared after shop part")
+    _G.G.FUNCS.tutorial_controller()
+    assert_eq(#ctl_parts, 1, "shop_1 fires only once")
+    _G.G.FUNCS.tutorial_controller = nil
+    _G.G.FUNCS.tutorial_part = nil
+    _G.G.SETTINGS = nil
+    _G.G.save_progress = nil
+    _G.G.shop_jokers = nil
+    _G.G.STATE = _G.G.STATES.SELECTING_HAND
+
     -- Test install_hooks + set_screen_positions + on_update
     _G.set_screen_positions = function() end
     local pack_builder_card_w = nil

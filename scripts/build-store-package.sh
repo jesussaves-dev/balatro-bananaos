@@ -153,6 +153,7 @@ cat > "$STAGE/app.json" <<EOF
   "executable": ["launch.sh", "bin/love-banana", "installer/balatro_setup.py"],
   "keep": ["balatro-banana.love", "game-source.sha256", "Balatro.exe"],
   "launch": "launch.sh",
+  "media": {"image": "images/balatrobanana-icon.png"},
   "system": "balatrobanana",
   "folder": "/storage/.config/rocknixds/apps/balatrobanana",
   "entry": "Balatro.sh",
