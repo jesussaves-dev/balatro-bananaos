@@ -962,6 +962,80 @@ function M.with_tall_room(fn, ...)
     return a, b
 end
 
+-- Tutorial anchoring (regression fix, fh_4 soft-lock): stock tutorial_info attaches
+-- Jimbo to each step's major (e.g. G.hand at cl offset -1.5 for fh_4/fh_5/fh_6). In
+-- dual layout G.hand lives on the bottom screen and fans off the left edge, so
+-- Jimbo's Next button landed at x≈-3.4 tiles: outside process_registry's x>-2 cull
+-- and unreachable by controller focus navigation or touch. The original PortMaster
+-- copy re-anchored every tutorial step to the room centre (small_screen.lua);
+-- re-anchor to the TOP screen's ROOM_ATTACH here instead (ROOM_ATTACH is centred
+-- on the top panel by on_resize). Highlights/snap_to/listen are untouched.
+local function tutorial_anchor(G)
+    local ra = G and G.ROOM_ATTACH
+    if not ra or not ra.T then return nil end
+    return {
+        attach = { major = ra, type = 'cm', offset = { x = 0, y = 1.05 }, bond = 'Weak' },
+        -- centre of ROOM_ATTACH itself (not G.TILE_W/TILE_H, which with_tall_room lifts elsewhere)
+        pos = { x = ra.T.x + ra.T.w * 0.5, y = ra.T.y + ra.T.h * 0.5 + 1.05 },
+    }
+end
+M._tutorial_anchor = tutorial_anchor
+
+function M._install_tutorial_hooks()
+    if type(_G.tutorial_info) == "function" and not _G._banana_tutorial_wrapped then
+        _G._banana_tutorial_wrapped = true
+        local orig_tutorial_info = _G.tutorial_info
+        _G.tutorial_info = function(args)
+            if cfg.enabled and args and _G.G then
+                local a = tutorial_anchor(_G.G)
+                if a then args.attach = a.attach; args.pos = a.pos end
+            end
+            return orig_tutorial_info(args)
+        end
+    end
+    -- Stock fires the shop tutorial part only when G.shop.VT.y < 5 (top-screen shop on
+    -- the stock layout); in dual layout the shop lives on the bottom screen, so the
+    -- part would never fire. Fire it under the same conditions minus the layout check.
+    if _G.G and _G.G.FUNCS and type(_G.G.FUNCS.tutorial_controller) == "function"
+        and not _G.G.FUNCS._banana_tutctl_wrapped then
+        _G.G.FUNCS._banana_tutctl_wrapped = true
+        local orig_ctl = _G.G.FUNCS.tutorial_controller
+        _G.G.FUNCS.tutorial_controller = function()
+            orig_ctl()
+            local G = _G.G
+            if cfg.enabled and G and not G.F_SKIP_TUTORIAL and G.SETTINGS and not G.SETTINGS.paused
+                and not G.SETTINGS.tutorial_complete and G.STATE == G.STATES.SHOP and G.shop
+                and G.SETTINGS.tutorial_progress
+                and not G.SETTINGS.tutorial_progress.completed_parts['shop_1']
+                and not G.OVERLAY_TUTORIAL then
+                -- Stock's VT.y < 5 gate also waits out the shop ease-in, during which the
+                -- shop cards are emplaced (game.lua update_shop). Firing before cards[2]
+                -- exists bakes nil into s_2's static highlight table (state_events.lua);
+                -- the card then never gets its focused draw and stays unfocusable.
+                if G.shop_jokers and G.shop_jokers.cards and G.shop_jokers.cards[2] then
+                    G.SETTINGS.tutorial_progress.section = 'shop'
+                    G.FUNCS.tutorial_part('shop_1')
+                    G.SETTINGS.tutorial_progress.completed_parts['shop_1'] = true
+                    G.SETTINGS.tutorial_progress.forced_voucher = nil
+                    if G.save_progress then G:save_progress() end
+                end
+            end
+        end
+    end
+    if _G.Card_Character and type(_G.Card_Character.add_speech_bubble) == "function"
+        and not _G.Card_Character._banana_speech_wrapped then
+        _G.Card_Character._banana_speech_wrapped = true
+        local orig_bubble = _G.Card_Character.add_speech_bubble
+        _G.Card_Character.add_speech_bubble = function(self, ...)
+            local res = orig_bubble(self, ...)
+            if cfg.enabled and self.children and self.children.speech_bubble then
+                self.children.speech_bubble:set_alignment({ lr_clamp = true })
+            end
+            return res
+        end
+    end
+end
+
 function M.hook_controller(Controller)
     if not cfg.enabled or not Controller then return end
     if Controller._banana_dual_hooked then return end
@@ -992,6 +1066,22 @@ function M.hook_controller(Controller)
             Controller[name] = function(self, ...)
                 return M.with_tall_room(orig, self, ...)
             end
+        end
+    end
+
+    -- Start skips the current tutorial section (original PortMaster behaviour;
+    -- stock has no controller binding that activates the tutorial Skip button).
+    if type(Controller.button_press_update) == "function" then
+        local orig_press = Controller.button_press_update
+        Controller.button_press_update = function(self, button, dt)
+            local G = _G.G
+            if cfg.enabled and button == 'start' and not self.locks.frame and not self.frame_buttonpress and G and G.OVERLAY_TUTORIAL
+                and G.FUNCS and type(G.FUNCS.skip_tutorial_section) == "function" then
+                self.frame_buttonpress = true
+                G.FUNCS.skip_tutorial_section()
+                return
+            end
+            return orig_press(self, button, dt)
         end
     end
 
@@ -1486,6 +1576,9 @@ function M.install_hooks()
             return def
         end
     end
+
+    -- 5c. Tutorial: re-anchor Jimbo to the top screen (fh_4 soft-lock fix; cf. tutorial_anchor)
+    M._install_tutorial_hooks()
 
     -- 6. Install zero-allocation CRT shader bypass wrapper once
     if love and love.graphics and type(love.graphics.setShader) == "function" and not orig_set_shader_fn then
