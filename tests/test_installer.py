@@ -91,7 +91,9 @@ def main():
             check('require("banana.init").on_main()' in m["main.lua"], "main hook injected")
             check("banana/init.lua" in m and "banana/dual.lua" in m, "compat layer packed")
             check("resources/textures/1x/centers.png" in m, "game assets preserved")
-            stamp = open(os.path.join(app, "game-source.sha256")).read().strip()
+            stamp_path = os.path.join(app, "game-source.sha256")
+            with open(stamp_path) as f:
+                stamp = f.readline().strip()
             want = hashlib.sha256(open(os.path.join(app, "Balatro.exe"), "rb").read()).hexdigest()
             check(stamp == want, "source stamp recorded")
             before = open(os.path.join(app, "balatro-banana.love"), "rb").read()
@@ -99,6 +101,36 @@ def main():
             after = open(os.path.join(app, "balatro-banana.love"), "rb").read()
             check(r2.returncode == 0 and "up to date" in r2.stdout and before == after,
                   "second run: up to date, archive untouched")
+            # Store keeps the game, stamp and generated archive across upgrades.
+            dual = os.path.join(app, "compat", "banana", "dual.lua")
+            for legacy in (True, False):
+                if legacy:
+                    with open(stamp_path, "w") as f:
+                        f.write(want + "\n")
+                marker = "-- updated layer %s\n" % legacy
+                with open(dual, "w") as f:
+                    f.write(marker)
+                # Older than the stamp, but representable by ZIP (1980 onwards).
+                os.utime(dual, (946684800, 946684800))
+                update = run_setup(app)
+                check(update.returncode == 0 and love_members(app)["banana/dual.lua"] == marker,
+                      "Store update replaces embedded hooks (legacy stamp=%s)" % legacy)
+            nested = os.path.join(app, "compat", "banana", "input")
+            os.mkdir(nested)
+            with open(os.path.join(nested, "mapping.lua"), "w") as f:
+                f.write("return {}\n")
+            check(run_setup(app).returncode == 0 and "banana/input/mapping.lua" in love_members(app),
+                  "new nested compat files reach the generated archive")
+            installer = os.path.join(app, "installer.py")
+            with open(installer) as f:
+                updated = f.read().replace("BananaOS native compatibility layer", "Updated Store hooks")
+            with open(installer, "w") as f:
+                f.write(updated)
+            check(run_setup(app).returncode == 0 and "Updated Store hooks" in love_members(app)["main.lua"],
+                  "installer-only update refreshes injected hooks")
+            again = run_setup(app)
+            check(again.returncode == 0 and "up to date" in again.stdout,
+                  "post-update launch reuses the rebuilt archive")
             # Game update: replace exe -> --force rebuild picks new files up.
             fake_game_zip(os.path.join(app, "Balatro.exe"), prefix=b"MZ" + b"\x01" * 2048,
                           extra={"resources/sounds.wav": b"RIFFfake"})

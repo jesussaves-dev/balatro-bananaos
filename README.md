@@ -22,7 +22,9 @@ An independent, native Balatro port for BananaOS (Anbernic RG DS Plus / RG DS, R
 4. Play: full game on the top panel, your hand in the touch strip on the bottom panel (RG DS Plus: bottom touchscreen; RG DS: bottom touchscreen too, top taps are swallowed by design). Hold **Select + Start** for 0.8 s to quit to the menu.
 5. Audio: speakers/headphones both work. If you plug/unplug headphones mid-game, quit to the menu and relaunch — a running game keeps the audio device it opened at launch.
 
-Your saves live in the app folder and are kept across Store updates.
+Saves live under `/data/saves/balatro-banana`, separate from the Store app. The first launch after an installer or compatibility update rebuilds the cached game from your purchased files. Keep those files in place; you don't need to wipe the port.
+
+If controls don't respond, leave the game open and run `ssh root@HANDHELD 'python3 -uB -' < tools/gamepad-diagnose.py` from this checkout, replacing `HANDHELD` with the device address. Tap each D-pad direction when prompted. Send the output and say whether the selection moved. The script reads device and game information without grabbing the controller or opening saves.
 
 ## Quick Start (Host Build & Test)
 

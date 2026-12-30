@@ -55,6 +55,20 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def layer_digest(app_dir):
+    # Store updates keep the generated archive and stamp but replace these inputs.
+    digest = hashlib.sha256()
+    digest.update(sha256_file(__file__).encode())
+    root = os.path.join(app_dir, "compat", "banana")
+    for directory, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(directory, name)
+            digest.update(os.fsencode(os.path.relpath(path, root)) + b"\0")
+            digest.update(sha256_file(path).encode())
+    return digest.hexdigest()
+
+
 def find_source(app_dir, explicit):
     if explicit:
         return explicit if os.path.exists(explicit) else None
@@ -271,27 +285,21 @@ def _main_locked(app_dir, explicit, force):
                "Nothing was downloaded or changed." % app_dir)
     stamp_path = os.path.join(app_dir, STAMP_NAME)
     love_path = os.path.join(app_dir, "balatro-banana.love")
-    if not force and os.path.isfile(love_path) and os.path.isfile(stamp_path):
-        # Fast path: source untouched since the build (mtime) -> skip hashing
-        # 54 MiB on every launch. Slower path: hash decides, as before.
-        try:
-            untouched = os.path.getmtime(source) <= os.path.getmtime(stamp_path)
-        except OSError:
-            untouched = False
-        if untouched and not os.path.isdir(source):
-            print("balatro-setup: up to date")
-            return 0
-        if not os.path.isdir(source) and open(stamp_path).read().strip() == sha256_file(source):
-            print("balatro-setup: up to date")
-            return 0
-        if os.path.isdir(source) and untouched:
-            print("balatro-setup: up to date")
-            return 0
     try:
+        layer = layer_digest(app_dir)
+        if not force and os.path.isfile(love_path) and os.path.isfile(stamp_path):
+            with open(stamp_path, "rb") as f:
+                saved = f.read(256).splitlines()
+            # A legacy one-line stamp cannot identify the embedded layer.
+            if len(saved) == 2 and saved[1] == layer.encode():
+                untouched = os.path.getmtime(source) <= os.path.getmtime(stamp_path)
+                if untouched or (not os.path.isdir(source) and saved[0] == sha256_file(source).encode()):
+                    print("balatro-setup: up to date")
+                    return 0
         stamp = build(app_dir, source)
         tmp_stamp = stamp_path + ".%d.new" % os.getpid()
         with open(tmp_stamp, "w") as f:
-            f.write(stamp + "\n")
+            f.write(stamp + "\n" + layer + "\n")
         os.replace(tmp_stamp, stamp_path)
     except OSError as e:
         die(4, "I/O error building game archive (disk full?): %s" % e)
